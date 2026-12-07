@@ -1,0 +1,165 @@
+﻿using System.Net;
+using System.Text.Json;
+using FluentValidation;
+using PurchaseManagement.Shared.Exceptions;
+using PurchaseManagement.Shared.Responses;
+
+namespace PurchaseManagement.API.Middleware;
+
+public class GlobalExceptionMiddleware
+{
+    private readonly RequestDelegate _next;
+    private readonly ILogger<GlobalExceptionMiddleware> _logger;
+
+    private static readonly JsonSerializerOptions JsonOptions =
+        new(JsonSerializerDefaults.Web);
+
+    public GlobalExceptionMiddleware(
+        RequestDelegate next,
+        ILogger<GlobalExceptionMiddleware> logger)
+    {
+        _next = next;
+        _logger = logger;
+    }
+
+    public async Task InvokeAsync(HttpContext context)
+    {
+        try
+        {
+            await _next(context);
+        }
+        catch (Exception ex)
+        {
+            if (context.Response.HasStarted)
+            {
+                _logger.LogError(
+                    ex,
+                    "An exception occurred after the response started.");
+
+                throw;
+            }
+
+            _logger.LogError(
+                ex,
+                "Unhandled exception while processing {Method} {Path}",
+                context.Request.Method,
+                context.Request.Path);
+
+            await HandleExceptionAsync(context, ex);
+        }
+    }
+
+    private static async Task HandleExceptionAsync(
+        HttpContext context,
+        Exception exception)
+    {
+        context.Response.ContentType = "application/json";
+
+        HttpStatusCode statusCode;
+        ApiResponse<object> response;
+
+        switch (exception)
+        {
+            case ValidationException validationException:
+                {
+                    statusCode = HttpStatusCode.BadRequest;
+
+                    var validationErrors = validationException.Errors
+                        .Select(error => new ValidationErrorResponse
+                        {
+                            Field = error.PropertyName,
+                            ErrorCode = string.IsNullOrWhiteSpace(error.ErrorCode)
+                                ? "VALIDATION_ERROR"
+                                : error.ErrorCode,
+                            Message = error.ErrorMessage
+                        })
+                        .ToList();
+
+                    var errors = validationErrors
+                        .Select(error => error.Message)
+                        .Distinct()
+                        .ToList();
+
+                    response = ApiResponse<object>.FailureResponse(
+                        message: "Validation failed",
+                        errors: errors,
+                        errorCode: "VALIDATION_FAILED",
+                        validationErrors: validationErrors);
+
+                    break;
+                }
+
+            case NotFoundException notFoundException:
+                {
+                    statusCode = HttpStatusCode.NotFound;
+
+                    response = ApiResponse<object>.FailureResponse(
+                        notFoundException.Message,
+                        errorCode: notFoundException.ErrorCode);
+
+                    break;
+                }
+
+            case ConflictException conflictException:
+                {
+                    statusCode = HttpStatusCode.Conflict;
+
+                    response = ApiResponse<object>.FailureResponse(
+                        conflictException.Message,
+                        errorCode: conflictException.ErrorCode);
+
+                    break;
+                }
+
+            case BusinessRuleException businessRuleException:
+                {
+                    statusCode = HttpStatusCode.BadRequest;
+
+                    response = ApiResponse<object>.FailureResponse(
+                        businessRuleException.Message,
+                        errorCode: businessRuleException.ErrorCode);
+
+                    break;
+                }
+
+            case ForbiddenException forbiddenException:
+                {
+                    statusCode = HttpStatusCode.Forbidden;
+
+                    response = ApiResponse<object>.FailureResponse(
+                        forbiddenException.Message,
+                        errorCode: forbiddenException.ErrorCode);
+
+                    break;
+                }
+
+            case UnauthorizedException unauthorizedException:
+                {
+                    statusCode = HttpStatusCode.Unauthorized;
+
+                    response = ApiResponse<object>.FailureResponse(
+                        unauthorizedException.Message,
+                        errorCode: unauthorizedException.ErrorCode);
+
+                    break;
+                }
+
+            default:
+                {
+                    statusCode = HttpStatusCode.InternalServerError;
+
+                    response = ApiResponse<object>.FailureResponse(
+                        message: "An unexpected error occurred. Please try again later.",
+                        errorCode: "INTERNAL_SERVER_ERROR");
+
+                    break;
+                }
+        }
+
+        context.Response.StatusCode = (int)statusCode;
+
+        var json = JsonSerializer.Serialize(response, JsonOptions);
+
+        await context.Response.WriteAsync(json);
+    }
+}
