@@ -1,0 +1,52 @@
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: purchasemanagement-sqlserver
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-PurchaseManagement_Demo_2026!}
+    volumes:
+      - sqlserver_data:/var/opt/mssql
+    restart: unless-stopped
+
+  db-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: purchasemanagement-db-init
+    depends_on:
+      sqlserver:
+        condition: service_started
+    environment:
+      DB_SERVER: sqlserver
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-PurchaseManagement_Demo_2026!}
+    volumes:
+      - ./database/init/PurchaseManagement_Docker_Init.sql:/init/PurchaseManagement_Docker_Init.sql:ro
+      - ./docker/database-init/init.sh:/scripts/init.sh:ro
+    entrypoint: [ "/bin/bash", "/scripts/init.sh" ]
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: purchasemanagement-api
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://+:8080
+
+      ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=PurchaseManagement;User Id=sa;Password=${MSSQL_SA_PASSWORD:-PurchaseManagement_Demo_2026!};Encrypt=True;TrustServerCertificate=True;"
+
+      JwtSettings__Secret: ${JWT_SECRET:-PurchaseManagement-Demo-Only-JWT-Secret-Change-In-Production-2026}
+      JwtSettings__Issuer: ${JWT_ISSUER:-PurchaseManagement}
+      JwtSettings__Audience: ${JWT_AUDIENCE:-PurchaseManagement}
+      JwtSettings__AccessTokenMinutes: ${JWT_ACCESS_TOKEN_MINUTES:-30}
+      JwtSettings__RefreshTokenDays: ${JWT_REFRESH_TOKEN_DAYS:-7}
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+volumes:
+  sqlserver_data:

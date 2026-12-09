@@ -1,0 +1,44 @@
+
+# Git
+.git
+.gitignore
+.gitattributes
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Build outputs
+**/bin/
+**/obj/
+**/TestResults/
+**/coverage/
+
+# Logs
+**/logs/
+**/*.log
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+**/secrets.json
+**/appsettings.Development.json
+**/appsettings.Production.json
+
+# Local database files
+**/*.mdf
+**/*.ldf
+**/*.bak
+
+# Docker Compose files and database initialization
+# These are mounted from the host, not needed in the API image build context
+docker/
+database/
+
+# OS temporary files
+.DS_Store
+Thumbs.db
