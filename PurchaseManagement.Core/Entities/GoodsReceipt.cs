@@ -41,6 +41,8 @@ public partial class GoodsReceipt
 
     public DateTime CreatedDate { get; set; }
 
+    public byte[] RowVersion { get; set; }
+
     [InverseProperty("GoodsReceipt")]
     public virtual ICollection<GoodsReceiptItem> GoodsReceiptItems { get; set; } = new List<GoodsReceiptItem>();
 

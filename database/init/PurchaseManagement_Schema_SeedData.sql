@@ -151,6 +151,7 @@ CREATE TABLE Materials (
     IsActive     BIT            NOT NULL DEFAULT 1,
     CreatedDate  DATETIME2      NOT NULL DEFAULT GETUTCDATE(),
     UpdatedDate  DATETIME2      NULL,
+    RowVersion   ROWVERSION     NOT NULL,
     CONSTRAINT FK_Materials_Categories FOREIGN KEY (CategoryId) REFERENCES MaterialCategories(Id)
 );
 
@@ -228,6 +229,7 @@ CREATE TABLE PurchaseOrders (
     Notes                NVARCHAR(1000) NULL,
     CreatedDate          DATETIME2      NOT NULL DEFAULT GETUTCDATE(),
     UpdatedDate          DATETIME2      NULL,
+    RowVersion            ROWVERSION     NOT NULL,
     CONSTRAINT FK_PO_Suppliers    FOREIGN KEY (SupplierId)       REFERENCES Suppliers(Id),
     CONSTRAINT FK_PO_Quotations   FOREIGN KEY (QuotationId)      REFERENCES Quotations(Id),
     CONSTRAINT FK_PO_CreatedBy    FOREIGN KEY (CreatedByUserId)  REFERENCES Users(Id),
@@ -249,6 +251,7 @@ CREATE TABLE PurchaseOrderItems (
     ReceivedQty     DECIMAL(12,2) NOT NULL DEFAULT 0,
     RejectedQty     DECIMAL(12,2) NOT NULL DEFAULT 0,
     Notes           NVARCHAR(500) NULL,
+    RowVersion      ROWVERSION    NOT NULL,
     CONSTRAINT FK_POItems_PO        FOREIGN KEY (PurchaseOrderId) REFERENCES PurchaseOrders(Id),
     CONSTRAINT FK_POItems_Materials FOREIGN KEY (MaterialId)      REFERENCES Materials(Id)
 );
@@ -267,6 +270,7 @@ CREATE TABLE GoodsReceipts (
     IsOnTime          BIT           NULL,
     Notes             NVARCHAR(500) NULL,
     CreatedDate       DATETIME2     NOT NULL DEFAULT GETUTCDATE(),
+    RowVersion        ROWVERSION    NOT NULL,
     CONSTRAINT FK_GRN_PO        FOREIGN KEY (PurchaseOrderId)  REFERENCES PurchaseOrders(Id),
     CONSTRAINT FK_GRN_Users     FOREIGN KEY (ReceivedByUserId) REFERENCES Users(Id),
     CONSTRAINT CK_GRN_Status    CHECK (Status IN ('Pending','QCInProgress','QCPassed','QCFailed','StockUpdated'))

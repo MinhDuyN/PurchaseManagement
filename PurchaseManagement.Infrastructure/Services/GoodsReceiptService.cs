@@ -209,11 +209,13 @@ namespace PurchaseManagement.Infrastructure.Services
                     });
             }
 
-            // 11. Save transaction
+            // 11. Touch PO and save receipt in one transaction
             await _unitOfWork.BeginTransactionAsync();
 
             try
             {
+                po.UpdatedDate = now;
+
                 await _unitOfWork.GoodsReceipts.AddAsync(goodsReceipt);
 
                 await _unitOfWork.SaveChangesAsync();

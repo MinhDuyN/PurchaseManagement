@@ -65,6 +65,8 @@ public partial class PurchaseOrder
 
     public DateTime? UpdatedDate { get; set; }
 
+    public byte[] RowVersion { get; set; }
+
     [ForeignKey("ApprovedByUserId")]
     [InverseProperty("PurchaseOrderApprovedByUsers")]
     public virtual User ApprovedByUser { get; set; }

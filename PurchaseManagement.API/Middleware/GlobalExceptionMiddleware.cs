@@ -1,6 +1,7 @@
 ﻿using System.Net;
 using System.Text.Json;
 using FluentValidation;
+using Microsoft.EntityFrameworkCore;
 using PurchaseManagement.Shared.Exceptions;
 using PurchaseManagement.Shared.Responses;
 
@@ -96,6 +97,17 @@ public class GlobalExceptionMiddleware
                     response = ApiResponse<object>.FailureResponse(
                         notFoundException.Message,
                         errorCode: notFoundException.ErrorCode);
+
+                    break;
+                }
+
+            case DbUpdateConcurrencyException:
+                {
+                    statusCode = HttpStatusCode.Conflict;
+
+                    response = ApiResponse<object>.FailureResponse(
+                        "The record was changed by another request. Please reload and try again.",
+                        errorCode: "CONCURRENCY_CONFLICT");
 
                     break;
                 }
