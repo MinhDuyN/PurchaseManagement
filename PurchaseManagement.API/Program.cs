@@ -11,8 +11,10 @@ using PurchaseManagement.Infrastructure.Data;
 using PurchaseManagement.Infrastructure.Repositories;
 using PurchaseManagement.Infrastructure.Services;
 using PurchaseManagement.Shared.Configurations;
+using PurchaseManagement.Shared.Responses;
 using Serilog;
 using System.Text;
+using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -103,6 +105,32 @@ builder.Services.AddAuthorization(options =>
             "Warehouse"));
 });
 
+// Chặn dò mật khẩu: giới hạn số lần đăng nhập mỗi phút theo IP.
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        await context.HttpContext.Response.WriteAsJsonAsync(
+            ApiResponse<object>.FailureResponse(
+                "Too many login attempts. Please try again in a minute.",
+                errorCode: "TOO_MANY_LOGIN_ATTEMPTS"),
+            cancellationToken);
+    };
+
+    options.AddPolicy("login", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = httpContext.RequestServices
+                    .GetRequiredService<IConfiguration>()
+                    .GetValue("RateLimiting:LoginPermitPerMinute", 10),
+                Window = TimeSpan.FromMinutes(1)
+            }));
+});
+
 builder.Services.AddEndpointsApiExplorer();
 
 builder.Services.AddSwaggerGen(options =>
@@ -182,8 +210,6 @@ builder.Services.AddScoped<IReportService, ReportService>();
 
 var app = builder.Build();
 
-app.UseGlobalExceptionMiddleware();
-
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
 {
@@ -195,10 +221,21 @@ app.UseHttpsRedirection();
 
 app.UseAuthentication();
 
+// Log bọc ngoài xử lý lỗi, nên ghi đúng status code trả về
+// và dòng lỗi cũng có CorrelationId, UserId.
 app.UseRequestResponseLoggingMiddleware();
+
+app.UseGlobalExceptionMiddleware();
+
+app.UseRateLimiter();
 
 app.UseAuthorization();
 
 app.MapControllers();
 
 app.Run();
+
+// Cho phép project test khởi động API bằng WebApplicationFactory.
+public partial class Program
+{
+}

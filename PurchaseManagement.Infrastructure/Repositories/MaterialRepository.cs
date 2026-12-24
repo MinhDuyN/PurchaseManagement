@@ -104,16 +104,4 @@ public class MaterialRepository
                 x.PurchaseOrder.Status != "Cancelled" &&
                 x.PurchaseOrder.Status != "Closed");
     }
-
-    public async Task<string?> GetLastCodeByCategoryAsync(
-        string categoryCode)
-    {
-        var prefix = $"MAT-{categoryCode}-";
-
-        return await _context.Materials
-            .Where(x => x.Code.StartsWith(prefix))
-            .OrderByDescending(x => x.Code)
-            .Select(x => x.Code)
-            .FirstOrDefaultAsync();
-    }
 }

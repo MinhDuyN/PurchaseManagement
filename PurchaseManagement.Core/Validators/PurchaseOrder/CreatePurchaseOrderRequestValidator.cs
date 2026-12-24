@@ -26,6 +26,9 @@ namespace PurchaseManagement.Core.Validators.PurchaseOrder
                 .WithErrorCode("PO_ITEMS_REQUIRED");
 
             RuleForEach(x => x.Items)
+                .NotNull()
+                .WithMessage("Dòng vật tư không được null. / Item cannot be null.")
+                .WithErrorCode("PO_ITEM_NULL")
                 .SetValidator(new CreatePurchaseOrderItemRequestValidator());
 
             RuleFor(x => x.ExpectedDeliveryDate)
@@ -40,13 +43,24 @@ namespace PurchaseManagement.Core.Validators.PurchaseOrder
                 .WithMessage("Ngày đặt hàng không được vượt quá 7 ngày trong tương lai. / Order date cannot be more than 7 days in the future.")
                 .WithErrorCode("PO_ORDER_DATE_TOO_FAR");
 
+            RuleFor(x => x.Currency)
+                .Must(Currencies.IsSupported)
+                .WithMessage("Loại tiền tệ phải là VND, USD, EUR hoặc CNY. / Currency must be VND, USD, EUR or CNY.")
+                .WithErrorCode("PO_CURRENCY_INVALID");
+
+            RuleFor(x => x.Notes)
+                .MaximumLength(1000)
+                .WithMessage("Ghi chú không được vượt quá 1000 ký tự. / Notes must not exceed 1000 characters.")
+                .WithErrorCode("PO_NOTES_TOO_LONG");
+
             RuleFor(x => x.ExchangeRate)
                 .GreaterThan(0)
+                .PrecisionScale(12, 4, true)
                 .When(x => !string.Equals(
                     x.Currency,
                     "VND",
                     StringComparison.OrdinalIgnoreCase))
-                .WithMessage("Tỷ giá phải lớn hơn 0 đối với ngoại tệ. / Exchange rate must be greater than 0 for non-VND currency.")
+                .WithMessage("Tỷ giá ngoại tệ phải lớn hơn 0, tối đa 8 chữ số phần nguyên và 4 chữ số thập phân. / Exchange rate must be greater than 0 with at most 8 integer digits and 4 decimal places.")
                 .WithErrorCode("PO_EXCHANGE_RATE_INVALID");
         }
     }

@@ -1,6 +1,7 @@
 ﻿using PurchaseManagement.Core.Entities;
 using PurchaseManagement.Core.Interfaces.Services;
 using PurchaseManagement.Core.Interfaces;
+using PurchaseManagement.Shared.DTOs.Common;
 using PurchaseManagement.Shared.DTOs.GoodsReceipt;
 using PurchaseManagement.Shared.Exceptions;
 using System;
@@ -26,28 +27,6 @@ namespace PurchaseManagement.Infrastructure.Services
             _unitOfWork = unitOfWork;
             _currentUserService = currentUserService;
             _logger = logger;
-        }
-
-        private async Task<string> GenerateGRNNumberAsync(DateTime now)
-        {
-            var prefix = $"GRN-{now:yyyy}-{now:MM}-";
-
-            var lastGRNNumber = await _unitOfWork.GoodsReceipts
-                .GetLastGRNNumberAsync(prefix);
-
-            var sequence = 1;
-
-            if (!string.IsNullOrEmpty(lastGRNNumber))
-            {
-                var number = lastGRNNumber.Substring(prefix.Length);
-
-                if (int.TryParse(number, out var lastNumber))
-                {
-                    sequence = lastNumber + 1;
-                }
-            }
-
-            return $"{prefix}{sequence:D6}";
         }
 
         public async Task<int> CreateAsync(CreateGoodsReceiptRequest request)
@@ -159,20 +138,15 @@ namespace PurchaseManagement.Infrastructure.Services
                 }
             }
 
-            // 7. Generate GRN Number
             var now = DateTime.Now;
 
-            var grnNumber = await GenerateGRNNumberAsync(now);
-
-            // 8. Calculate delivery timeliness
+            // 7. Calculate delivery timeliness
             var isOnTime =
                 request.ReceiptDate <= po.ExpectedDeliveryDate;
 
-            // 9. Create Goods Receipt entity
+            // 8. Create Goods Receipt entity
             var goodsReceipt = new GoodsReceipt
             {
-                Grnnumber = grnNumber,
-
                 PurchaseOrderId = po.Id,
 
                 ReceivedByUserId = userId,
@@ -190,7 +164,7 @@ namespace PurchaseManagement.Infrastructure.Services
                 CreatedDate = now
             };
 
-            // 10. Create Goods Receipt Items
+            // 9. Create Goods Receipt Items
             foreach (var requestItem in request.Items)
             {
                 var poItem = po.PurchaseOrderItems
@@ -209,26 +183,27 @@ namespace PurchaseManagement.Infrastructure.Services
                     });
             }
 
-            // 11. Touch PO and save receipt in one transaction
-            await _unitOfWork.BeginTransactionAsync();
-
-            try
+            // 10. Number the receipt, touch the PO and save in one transaction.
+            // Updating the PO bumps its rowversion, so two receipts created at the
+            // same time cannot both use the same remaining quantity.
+            return await _unitOfWork.ExecuteInTransactionAsync(async () =>
             {
+                goodsReceipt.Grnnumber = await _unitOfWork.DocumentNumbers
+                    .NextAsync($"GRN-{now:yyyy-MM}-", 6);
+
                 po.UpdatedDate = now;
 
                 await _unitOfWork.GoodsReceipts.AddAsync(goodsReceipt);
 
                 await _unitOfWork.SaveChangesAsync();
 
-                await _unitOfWork.CommitTransactionAsync();
+                _unitOfWork.StatusHistories.Add(
+                    DocumentTypes.GoodsReceipt, goodsReceipt.Id, null, "Pending", userId);
+
+                await _unitOfWork.SaveChangesAsync();
 
                 return goodsReceipt.Id;
-            }
-            catch
-            {
-                await _unitOfWork.RollbackTransactionAsync();
-                throw;
-            }
+            });
         }
 
 
@@ -406,76 +381,87 @@ namespace PurchaseManagement.Infrastructure.Services
                         "QC Result must be Pass, Fail or ConditionalPass.",
                         "QC_INVALID_RESULT");
                 }
+
+                // Result must agree with the inspected quantities
+                var isConsistent = requestItem.Result switch
+                {
+                    "Pass" => requestItem.FailedQty == 0,
+                    "Fail" => requestItem.FailedQty > 0,
+                    _ => requestItem.PassedQty > 0
+                };
+
+                if (!isConsistent)
+                {
+                    throw new BusinessRuleException(
+                        "Pass requires FailedQty = 0, Fail requires FailedQty > 0 and ConditionalPass requires PassedQty > 0.",
+                        "QC_RESULT_MISMATCH");
+                }
             }
 
-            // 10. Determine overall QC result
-            var hasFail = request.Items
-                .Any(x => x.Result == "Fail");
-
+            // 10. ConditionalPass lines need an explicit decision
             var hasConditionalPass = request.Items
                 .Any(x => x.Result == "ConditionalPass");
 
-            if (hasConditionalPass &&
-                !hasFail &&
-                !request.AcceptConditionalPass.HasValue)
+            if (hasConditionalPass && !request.AcceptConditionalPass.HasValue)
             {
                 throw new BusinessRuleException(
                     "Warehouse must decide whether to accept ConditionalPass.",
                     "QC_CONDITIONAL_DECISION_REQUIRED");
             }
 
-            var isQCPassed =
-                !hasFail &&
-                (!hasConditionalPass ||
-                 request.AcceptConditionalPass == true);
-
-            // 11. Save QC results in transaction
-            await _unitOfWork.BeginTransactionAsync();
-
-            try
+            // 11. Decide line by line, so one rejected line does not block the others
+            foreach (var requestItem in request.Items)
             {
-                foreach (var requestItem in request.Items)
+                var grnItem = goodsReceipt.GoodsReceiptItems
+                    .First(x => x.Id == requestItem.GoodsReceiptItemId);
+
+                var isAccepted =
+                    requestItem.Result == "Pass" ||
+                    (requestItem.Result == "ConditionalPass" &&
+                     request.AcceptConditionalPass == true);
+
+                var acceptedQty = isAccepted
+                    ? grnItem.ReceivedQty - requestItem.FailedQty
+                    : 0m;
+
+                grnItem.Qcresult = new Qcresult
                 {
-                    var grnItem = goodsReceipt.GoodsReceiptItems
-                        .First(x => x.Id == requestItem.GoodsReceiptItemId);
+                    InspectedByUserId = userId,
 
-                    grnItem.Qcresult = new Qcresult
-                    {
-                        InspectedByUserId = userId,
+                    InspectedDate = DateOnly.FromDateTime(DateTime.Today),
 
-                        InspectedDate = DateOnly.FromDateTime(DateTime.Today),
+                    SampleQty = requestItem.SampleQty,
 
-                        SampleQty = requestItem.SampleQty,
+                    PassedQty = requestItem.PassedQty,
 
-                        PassedQty = requestItem.PassedQty,
+                    FailedQty = requestItem.FailedQty,
 
-                        FailedQty = requestItem.FailedQty,
+                    AcceptedQty = acceptedQty,
 
-                        FailureReason = requestItem.FailureReason?.Trim(),
+                    FailureReason = requestItem.FailureReason?.Trim(),
 
-                        Result = requestItem.Result,
+                    Result = requestItem.Result,
 
-                        Notes = requestItem.Notes?.Trim()
-                    };
+                    Notes = requestItem.Notes?.Trim()
+                };
 
-                    // Record rejected quantity once during QC
-                    grnItem.PurchaseOrderItem.RejectedQty +=
-                        requestItem.FailedQty;
-                }
+                // Everything that is not accepted counts as rejected
+                grnItem.PurchaseOrderItem.RejectedQty +=
+                    grnItem.ReceivedQty - acceptedQty;
+            }
 
-                goodsReceipt.Status = isQCPassed
+            // 12. The receipt passes when at least one line can go to stock
+            var previousStatus = goodsReceipt.Status;
+
+            goodsReceipt.Status = goodsReceipt.GoodsReceiptItems
+                .Any(x => x.Qcresult.AcceptedQty > 0)
                     ? "QCPassed"
                     : "QCFailed";
 
-                await _unitOfWork.SaveChangesAsync();
+            _unitOfWork.StatusHistories.Add(
+                DocumentTypes.GoodsReceipt, goodsReceipt.Id, previousStatus, goodsReceipt.Status, userId);
 
-                await _unitOfWork.CommitTransactionAsync();
-            }
-            catch
-            {
-                await _unitOfWork.RollbackTransactionAsync();
-                throw;
-            }
+            await _unitOfWork.SaveChangesAsync();
         }
 
         public async Task UpdateStockAsync(int id)
@@ -559,97 +545,206 @@ namespace PurchaseManagement.Infrastructure.Services
                         "GRN_ITEM_RELATIONSHIP_NOT_FOUND");
                 }
 
-                if (item.Qcresult.PassedQty < 0)
-                {
-                    throw new BusinessRuleException(
-                        "PassedQty cannot be negative.",
-                        "QC_INVALID_PASSED_QTY");
-                }
-
-                if (item.Qcresult.FailedQty < 0 ||
-                    item.Qcresult.FailedQty > item.ReceivedQty)
-                {
-                    throw new BusinessRuleException(
-                        "FailedQty must be between zero and ReceivedQty.",
-                        "QC_INVALID_FAILED_QTY");
-                }
             }
 
-            // 8. Update stock and PO received quantity
-            await _unitOfWork.BeginTransactionAsync();
+            // 8. Update stock, stock ledger and PO received quantity.
+            // One SaveChanges call: everything is saved or nothing is.
+            var now = DateTime.Now;
 
-            try
+            foreach (var item in goodsReceipt.GoodsReceiptItems
+                .Where(x => x.Qcresult.AcceptedQty > 0))
             {
-                foreach (var item in goodsReceipt.GoodsReceiptItems)
-                {
-                    var acceptedQty =
-                        item.ReceivedQty - item.Qcresult.FailedQty;
+                PostStock(
+                    item,
+                    item.Qcresult.AcceptedQty,
+                    StockTransactionTypes.Receipt,
+                    userId.Value,
+                    null);
 
-                    var newStock = item.Material.CurrentStock + acceptedQty;
+                item.PurchaseOrderItem.ReceivedQty += item.Qcresult.AcceptedQty;
+            }
 
-                    if (newStock < 0)
-                    {
-                        throw new BusinessRuleException(
-                            "Material stock cannot be negative.",
-                            "MATERIAL_STOCK_NEGATIVE");
-                    }
+            // 9. Update GRN status
+            goodsReceipt.Status = "StockUpdated";
 
-                    item.Material.CurrentStock = newStock;
+            _unitOfWork.StatusHistories.Add(
+                DocumentTypes.GoodsReceipt, goodsReceipt.Id, "QCPassed", "StockUpdated", userId);
 
-                    item.Material.UpdatedDate = DateTime.Now;
+            // 10. Update PO status
+            RefreshPurchaseOrderStatus(goodsReceipt.PurchaseOrder, goodsReceipt.Grnnumber, userId.Value, now);
 
-                    item.PurchaseOrderItem.ReceivedQty += acceptedQty;
-                }
+            await _unitOfWork.SaveChangesAsync();
 
-                // 9. Update GRN status
-                goodsReceipt.Status = "StockUpdated";
-
-                // 10. Update PO status
-                var totalReceivedQty = goodsReceipt.PurchaseOrder
-                    .PurchaseOrderItems
-                    .Sum(item => item.ReceivedQty);
-
-                var totalOrderQty = goodsReceipt.PurchaseOrder
-                    .PurchaseOrderItems
-                    .Sum(item => item.Quantity);
-
-                goodsReceipt.PurchaseOrder.Status =
-                    totalReceivedQty >= totalOrderQty
-                        ? "FullyReceived"
-                        : "PartialReceived";
-
-                goodsReceipt.PurchaseOrder.UpdatedDate = DateTime.Now;
-
-                await _unitOfWork.SaveChangesAsync();
-
-                await _unitOfWork.CommitTransactionAsync();
-                _logger.LogInformation(
+            _logger.LogInformation(
                 "Goods Receipt stock updated successfully. " +
-                "GRNId: {GRNId}, UserId: {UserId}, ItemsUpdated: {ItemsUpdated}, Timestamp: {Timestamp}",
+                "GRNId: {GRNId}, UserId: {UserId}, ItemsUpdated: {ItemsUpdated}",
                 goodsReceipt.Id,
                 userId.Value,
-                goodsReceipt.GoodsReceiptItems.Count,
-                DateTime.Now);
-            }
-            catch
-            {
-                await _unitOfWork.RollbackTransactionAsync();
-                throw;
-            }
+                goodsReceipt.GoodsReceiptItems.Count(x => x.Qcresult.AcceptedQty > 0));
         }
 
-        public async Task<List<GoodsReceiptListResponse>> GetAllAsync(GoodsReceiptFilterRequest request)
+        /// <summary>
+        /// Đảo phiếu đã nhập kho: ghi dòng âm vào sổ kho, không xóa dòng nhập gốc.
+        /// </summary>
+        public async Task ReverseAsync(int id, ReverseGoodsReceiptRequest request)
         {
-            DateOnly? toDateExclusive = request.ToDate?.AddDays(1);
+            if (!_currentUserService.UserId.HasValue)
+            {
+                throw new UnauthorizedAccessException(
+                    "Current user is not available.");
+            }
 
-            var goodsReceipts = await _unitOfWork.GoodsReceipts
+            var userId = _currentUserService.UserId.Value;
+
+            var reason = request.Reason?.Trim();
+
+            if (reason is not { Length: >= 10 and <= 500 })
+            {
+                throw new BusinessRuleException(
+                    "Reversal reason is required and must contain 10 to 500 characters.",
+                    "INVALID_REVERSAL_REASON");
+            }
+
+            var goodsReceipt = await _unitOfWork.GoodsReceipts
+                .GetForStockUpdateByIdAsync(id);
+
+            if (goodsReceipt == null)
+            {
+                throw new NotFoundException(
+                    "Goods Receipt not found.",
+                    "GOODS_RECEIPT_NOT_FOUND");
+            }
+
+            if (goodsReceipt.Status != "StockUpdated")
+            {
+                throw new ConflictException(
+                    "Only a Goods Receipt that has updated stock can be reversed.",
+                    "GRN_INVALID_STATUS_FOR_REVERSAL");
+            }
+
+            if (goodsReceipt.PurchaseOrder.Status != "PartialReceived" &&
+                goodsReceipt.PurchaseOrder.Status != "FullyReceived")
+            {
+                throw new ConflictException(
+                    "Goods Receipt cannot be reversed after its Purchase Order is closed.",
+                    "INVALID_PO_STATUS_FOR_REVERSAL");
+            }
+
+            foreach (var item in goodsReceipt.GoodsReceiptItems)
+            {
+                var acceptedQty = item.Qcresult.AcceptedQty;
+
+                if (acceptedQty > 0)
+                {
+                    PostStock(
+                        item,
+                        -acceptedQty,
+                        StockTransactionTypes.ReceiptReversal,
+                        userId,
+                        reason);
+                }
+
+                item.PurchaseOrderItem.ReceivedQty -= acceptedQty;
+                item.PurchaseOrderItem.RejectedQty -= item.ReceivedQty - acceptedQty;
+            }
+
+            goodsReceipt.Status = "Reversed";
+
+            _unitOfWork.StatusHistories.Add(
+                DocumentTypes.GoodsReceipt, goodsReceipt.Id, "StockUpdated", "Reversed", userId, reason);
+
+            RefreshPurchaseOrderStatus(goodsReceipt.PurchaseOrder, goodsReceipt.Grnnumber, userId, DateTime.Now);
+
+            await _unitOfWork.SaveChangesAsync();
+        }
+
+        /// <summary>Cập nhật tồn và ghi sổ kho cùng lúc, để tồn luôn giải thích được.</summary>
+        private void PostStock(
+            GoodsReceiptItem item,
+            decimal quantity,
+            string transactionType,
+            int userId,
+            string? notes)
+        {
+            var newStock = item.Material.CurrentStock + quantity;
+
+            if (newStock < 0)
+            {
+                throw new ConflictException(
+                    $"Material {item.Material.Code} does not have enough stock. Current stock: {item.Material.CurrentStock}.",
+                    "MATERIAL_STOCK_NEGATIVE");
+            }
+
+            item.Material.CurrentStock = newStock;
+            item.Material.UpdatedDate = DateTime.Now;
+
+            _unitOfWork.StockTransactions.Add(new StockTransaction
+            {
+                MaterialId = item.MaterialId,
+                TransactionType = transactionType,
+                Quantity = quantity,
+                BalanceAfter = newStock,
+                GoodsReceiptItemId = item.Id,
+                CreatedByUserId = userId,
+                CreatedDate = DateTime.UtcNow,
+                Notes = notes
+            });
+        }
+
+        private void RefreshPurchaseOrderStatus(
+            PurchaseOrder po, string grnNumber, int userId, DateTime now)
+        {
+            var newStatus =
+                po.PurchaseOrderItems.All(x => x.ReceivedQty >= x.Quantity)
+                    ? "FullyReceived"
+                    : po.PurchaseOrderItems.Any(x => x.ReceivedQty > 0)
+                        ? "PartialReceived"
+                        : "Ordered";
+
+            if (newStatus != po.Status)
+            {
+                _unitOfWork.StatusHistories.Add(
+                    DocumentTypes.PurchaseOrder, po.Id, po.Status, newStatus, userId, $"Theo phiếu {grnNumber}");
+
+                po.Status = newStatus;
+            }
+
+            po.UpdatedDate = now;
+        }
+
+        public async Task<List<StatusHistoryResponse>> GetHistoryAsync(int id)
+        {
+            if (!await _unitOfWork.GoodsReceipts.ExistsAsync(x => x.Id == id))
+            {
+                throw new NotFoundException(
+                    "Goods Receipt not found.",
+                    "GOODS_RECEIPT_NOT_FOUND");
+            }
+
+            return await _unitOfWork.StatusHistories
+                .GetResponsesAsync(DocumentTypes.GoodsReceipt, id);
+        }
+
+        public async Task<PagedResponse<GoodsReceiptListResponse>> GetAllAsync(GoodsReceiptFilterRequest request)
+        {
+            request.Normalize();
+
+            var (goodsReceipts, totalCount) = await _unitOfWork.GoodsReceipts
                 .GetFilteredListAsync(
                     request.PurchaseOrderId,
                     request.Status,
                     request.FromDate,
-                    toDateExclusive);
+                    request.ToDate?.AddDays(1),
+                    request.Page,
+                    request.PageSize);
 
-            return goodsReceipts.Select(gr => new GoodsReceiptListResponse
+            return new PagedResponse<GoodsReceiptListResponse>(
+                goodsReceipts.Select(MapToListResponse), totalCount, request);
+        }
+
+        private static GoodsReceiptListResponse MapToListResponse(GoodsReceipt gr)
+        {
+            return new GoodsReceiptListResponse
             {
                 Id = gr.Id,
 
@@ -670,9 +765,8 @@ namespace PurchaseManagement.Infrastructure.Services
                 IsOnTime = gr.IsOnTime,
 
                 CreatedDate = gr.CreatedDate
-            }).ToList();
+            };
         }
-
 
         public async Task<GoodsReceiptDetailResponse> GetByIdAsync(int id)
         {
@@ -763,6 +857,9 @@ namespace PurchaseManagement.Infrastructure.Services
                                 FailedQty =
                                     item.Qcresult.FailedQty,
 
+                                AcceptedQty =
+                                    item.Qcresult.AcceptedQty,
+
                                 FailureReason =
                                     item.Qcresult.FailureReason,
 
@@ -784,28 +881,7 @@ namespace PurchaseManagement.Infrastructure.Services
             var goodsReceipts = await _unitOfWork.GoodsReceipts
                 .GetPendingQCAsync();
 
-            return goodsReceipts.Select(gr => new GoodsReceiptListResponse
-            {
-                Id = gr.Id,
-
-                GRNNumber = gr.Grnnumber,
-
-                PurchaseOrderId = gr.PurchaseOrderId,
-
-                PONumber = gr.PurchaseOrder.Ponumber,
-
-                SupplierName = gr.PurchaseOrder.Supplier.Name,
-
-                ReceivedByName = gr.ReceivedByUser.FullName,
-
-                ReceiptDate = gr.ReceiptDate,
-
-                Status = gr.Status,
-
-                IsOnTime = gr.IsOnTime,
-
-                CreatedDate = gr.CreatedDate
-            }).ToList();
+            return goodsReceipts.Select(MapToListResponse).ToList();
         }
 
     }

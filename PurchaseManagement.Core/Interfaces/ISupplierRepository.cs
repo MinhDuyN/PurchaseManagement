@@ -9,7 +9,6 @@ public interface ISupplierRepository
     Task<bool> HasActivePurchaseOrdersAsync(int supplierId);
     Task<Supplier?> GetDetailByIdAsync(int id);
     Task<(IEnumerable<Supplier> Items, int TotalCount)> GetFilteredAsync(string? keyword,string? country,string? status,int page,int pageSize,string? sortBy,string sortDirection);
-    Task<string?> GetLastSupplierCodeAsync(string prefix);
     Task<IEnumerable<SupplierMaterial>> GetSupplierMaterialsAsync(int supplierId);
     Task<bool> SupplierMaterialExistsAsync(int supplierId, int materialId);
     Task AddSupplierMaterialAsync(SupplierMaterial supplierMaterial);

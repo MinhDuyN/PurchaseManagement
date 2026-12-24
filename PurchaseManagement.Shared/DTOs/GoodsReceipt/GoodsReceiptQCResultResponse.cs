@@ -20,6 +20,8 @@ namespace PurchaseManagement.Shared.DTOs.GoodsReceipt
 
         public decimal FailedQty { get; set; }
 
+        public decimal AcceptedQty { get; set; }
+
         public string? FailureReason { get; set; }
 
         public string Result { get; set; } = string.Empty;

@@ -88,6 +88,13 @@ public class AuthService : IAuthService
             "USER_EMAIL_EXISTS");
         }
 
+        if (!await _unitOfWork.Users.RoleExistsAsync(request.RoleId))
+        {
+            throw new BusinessRuleException(
+                "Role does not exist.",
+                "USER_ROLE_NOT_FOUND");
+        }
+
         var passwordHash =
         _passwordService.HashPassword(request.Password);
 

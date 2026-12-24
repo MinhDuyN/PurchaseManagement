@@ -1,4 +1,5 @@
-﻿using System;
+﻿using PurchaseManagement.Shared.DTOs.Common;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -6,7 +7,7 @@ using System.Threading.Tasks;
 
 namespace PurchaseManagement.Shared.DTOs.GoodsReceipt
 {
-    public class GoodsReceiptFilterRequest
+    public class GoodsReceiptFilterRequest : PagedRequest
     {
         public int? PurchaseOrderId { get; set; }
 

@@ -21,20 +21,7 @@ namespace PurchaseManagement.Infrastructure.Services
         }
         public async Task<(IEnumerable<SupplierResponse> Items, int TotalCount)> GetAllAsync(SupplierFilterRequest request)
         {
-            if (request.Page < 1)
-            {
-                request.Page = 1;
-            }
-
-            if (request.PageSize < 1)
-            {
-                request.PageSize = 20;
-            }
-
-            if (request.PageSize > 100)
-            {
-                request.PageSize = 100;
-            }
+            request.Normalize();
 
             if (request.SortDirection != "asc" &&
                 request.SortDirection != "desc")
@@ -155,7 +142,8 @@ namespace PurchaseManagement.Infrastructure.Services
             {
                 var supplier = new Supplier
                 {
-                    Code = await GenerateSupplierCodeAsync(),
+                    Code = await _unitOfWork.DocumentNumbers
+                        .NextAsync($"SUP-{DateTime.Now:yyyyMM}-", 6),
 
                     Name = request.Name,
                     TaxCode = request.TaxCode,
@@ -430,6 +418,8 @@ namespace PurchaseManagement.Infrastructure.Services
                     "SUPPLIER_NOT_FOUND");
             }
 
+            request.Normalize();
+
             var result = await _unitOfWork.Suppliers
                 .GetSupplierPurchaseOrdersAsync(
                     supplierId,
@@ -450,29 +440,6 @@ namespace PurchaseManagement.Infrastructure.Services
                 result.TotalCount,
                 result.TotalAmount
             );
-        }
-
-        private async Task<string> GenerateSupplierCodeAsync()
-        {
-            var now = DateTime.Now;
-            var prefix = $"SUP-{now:yyyyMM}-";
-
-            var lastCode =
-                await _unitOfWork.Suppliers.GetLastSupplierCodeAsync(prefix);
-
-            int sequence = 1;
-
-            if (!string.IsNullOrEmpty(lastCode))
-            {
-                var number = lastCode.Substring(prefix.Length);
-
-                if (int.TryParse(number, out int lastNumber))
-                {
-                    sequence = lastNumber + 1;
-                }
-            }
-
-            return $"{prefix}{sequence:D6}";
         }
 
         private static void ValidateYearMonth(string yearMonth, string parameterName)

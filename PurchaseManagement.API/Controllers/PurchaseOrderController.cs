@@ -48,6 +48,24 @@ namespace PurchaseManagement.API.Controllers
             return Ok(result);
         }
 
+        [HttpPut("{id:int}")]
+        [Authorize(Policy = "RequireBuyerOrAbove")]
+        public async Task<IActionResult> Update(
+            int id,
+            [FromBody] UpdatePurchaseOrderRequest request)
+        {
+            await _purchaseOrderService.UpdateAsync(id, request);
+
+            return NoContent();
+        }
+
+        [HttpGet("{id:int}/history")]
+        public async Task<IActionResult> GetHistory(int id)
+        {
+            var result = await _purchaseOrderService.GetHistoryAsync(id);
+            return Ok(result);
+        }
+
         [HttpGet("{id:int}/deliverystatus")]
         public async Task<IActionResult> GetDeliveryStatus(int id)
         {

@@ -6,9 +6,11 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using PurchaseManagement.Shared.DTOs.PurchaseOrder;
+using PurchaseManagement.Shared.DTOs.Common;
 using PurchaseManagement.Shared.Exceptions;
 using PurchaseManagement.Core.Entities;
 using Microsoft.Extensions.Logging;
+using System.Diagnostics.CodeAnalysis;
 
 
 namespace PurchaseManagement.Infrastructure.Services
@@ -28,179 +30,150 @@ namespace PurchaseManagement.Infrastructure.Services
             _logger = logger;
         }
 
-        private async Task<string> GeneratePONumberAsync(DateTime now)
-        {
-            var prefix = $"PO-{now:yyyy}-{now:MM}-";
-
-            var lastPONumber = await _unitOfWork.PurchaseOrders
-                .GetLastPONumberAsync(prefix);
-
-            var sequence = 1;
-
-            if (!string.IsNullOrEmpty(lastPONumber))
-            {
-                var number = lastPONumber.Substring(prefix.Length);
-
-                if (int.TryParse(number, out var lastNumber))
-                {
-                    sequence = lastNumber + 1;
-                }
-            }
-
-            return $"{prefix}{sequence:D3}";
-        }
-
         public async Task<int> CreateAsync(CreatePurchaseOrderRequest request)
         {
-            var supplier = await _unitOfWork.Suppliers.GetByIdAsync(
-                request.SupplierId);
-
-            if (supplier == null || !supplier.IsActive)
-            {
-                throw new NotFoundException(
-                    "Supplier not found or inactive.",
-                    "SUPPLIER_NOT_FOUND");
-            }
-
-            // 1. Prevent creating a Purchase Order for a blacklisted supplier
-            if (supplier.Status == "Blacklisted")
-            {
-                throw new ConflictException(
-                    "Supplier is blacklisted.",
-                    "SUPPLIER_BLACKLISTED");
-            }
-
-            foreach (var item in request.Items)
-            {
-                var material = await _unitOfWork.Materials.GetByIdAsync(
-                    item.MaterialId);
-
-                if (material == null)
-                {
-                    throw new NotFoundException(
-                        "Material not found.",
-                        "MATERIAL_NOT_FOUND");
-                }
-            }
-
             if (!_currentUserService.UserId.HasValue)
             {
                 throw new UnauthorizedAccessException(
                     "Current user is not available.");
             }
 
+            var userId = _currentUserService.UserId.Value;
+
+            await ProcurementGuard.GetUsableSupplierAsync(_unitOfWork, request.SupplierId);
+
+            await ProcurementGuard.EnsureMaterialsActiveAsync(
+                _unitOfWork, request.Items.Select(x => x.MaterialId));
+
             var now = DateTime.Now;
-
-            var poNumber = await GeneratePONumberAsync(now);
-
-            var currency = request.Currency.Trim().ToUpperInvariant();
-
-            var exchangeRate = currency == "VND"
-                ? 1m
-                : request.ExchangeRate;
-
-            var totalAmount = request.Items.Sum(item =>
-                item.Quantity * item.UnitPrice);
-
-            var totalAmountVnd = totalAmount * exchangeRate;
 
             var purchaseOrder = new PurchaseOrder
             {
-                Ponumber = poNumber,
-                SupplierId = request.SupplierId,
-                CreatedByUserId = _currentUserService.UserId.Value,
-
+                CreatedByUserId = userId,
                 Status = "Draft",
-
-                OrderDate = request.OrderDate,
-                ExpectedDeliveryDate = request.ExpectedDeliveryDate,
-
-                Currency = currency,
-                ExchangeRate = exchangeRate,
-
-                TotalAmount = totalAmount,
-                TotalAmountVnd = totalAmountVnd,
-
-                Notes = request.Notes,
-                CreatedDate = now
+                CreatedDate = now,
+                PurchaseOrderItems = BuildItems(request)
             };
 
-            foreach (var item in request.Items)
+            ApplyHeader(purchaseOrder, request);
+
+            return await _unitOfWork.ExecuteInTransactionAsync(async () =>
             {
-                var purchaseOrderItem = new PurchaseOrderItem
-                {
-                    MaterialId = item.MaterialId,
-                    Quantity = item.Quantity,
-                    UnitPrice = item.UnitPrice,
-                    ReceivedQty = 0,
-                    RejectedQty = 0,
-                    Notes = item.Notes
-                };
+                purchaseOrder.Ponumber = await _unitOfWork.DocumentNumbers
+                    .NextAsync($"PO-{now:yyyy-MM}-", 3);
 
-                purchaseOrder.PurchaseOrderItems.Add(purchaseOrderItem);
-            }
-
-            await _unitOfWork.BeginTransactionAsync();
-
-            try
-            {
                 await _unitOfWork.PurchaseOrders.AddAsync(purchaseOrder);
 
                 await _unitOfWork.SaveChangesAsync();
 
-                await _unitOfWork.CommitTransactionAsync();
+                _unitOfWork.StatusHistories.Add(
+                    DocumentTypes.PurchaseOrder, purchaseOrder.Id, null, "Draft", userId);
+
+                await _unitOfWork.SaveChangesAsync();
 
                 return purchaseOrder.Id;
-            }
-            catch
-            {
-                await _unitOfWork.RollbackTransactionAsync();
-                throw;
-            }
+            });
         }
 
-        //public async Task<List<PurchaseOrderListResponse>> GetAllAsync(PurchaseOrderFilterRequest request)
-        //{
-        //    DateOnly? toDateExclusive = request.ToDate?.AddDays(1);
-
-        //    var purchaseOrders = await _unitOfWork.PurchaseOrders
-        //        .GetFilteredWithDetailsAsync(
-        //            request.Statuses,
-        //            request.SupplierId,
-        //            request.FromDate,
-        //            toDateExclusive);
-
-        //    return purchaseOrders.Select(po => new PurchaseOrderListResponse
-        //    {
-        //        Id = po.Id,
-        //        PONumber = po.Ponumber,
-
-        //        SupplierId = po.SupplierId,
-        //        SupplierCode = po.Supplier.Code,
-        //        SupplierName = po.Supplier.Name,
-
-        //        Status = po.Status,
-        //        OrderDate = po.OrderDate,
-        //        ExpectedDeliveryDate = po.ExpectedDeliveryDate,
-
-        //        Currency = po.Currency,
-        //        TotalAmount = po.TotalAmount,
-        //        TotalAmountVnd = po.TotalAmountVnd,
-
-        //        CreatedDate = po.CreatedDate
-        //    }).ToList();
-        //}
-
-        public async Task<List<PurchaseOrderListResponse>> GetAllAsync(
-        PurchaseOrderFilterRequest request)
+        public async Task UpdateAsync(int id, UpdatePurchaseOrderRequest request)
         {
-            DateOnly? toDateExclusive = request.ToDate?.AddDays(1);
+            var po = await _unitOfWork.PurchaseOrders
+                .GetTrackedWithDetailsByIdAsync(id);
 
-            return await _unitOfWork.PurchaseOrders.GetFilteredListAsync(
+            if (po == null)
+            {
+                throw new NotFoundException(
+                    "Purchase Order not found.",
+                    "PURCHASE_ORDER_NOT_FOUND");
+            }
+
+            if (po.Status != "Draft")
+            {
+                throw new ConflictException(
+                    "Only Draft Purchase Orders can be edited.",
+                    "PO_NOT_EDITABLE");
+            }
+
+            if (po.QuotationId.HasValue && po.SupplierId != request.SupplierId)
+            {
+                throw new BusinessRuleException(
+                    "Supplier cannot be changed because this Purchase Order was converted from a quotation.",
+                    "PO_SUPPLIER_LOCKED_BY_QUOTATION");
+            }
+
+            await ProcurementGuard.GetUsableSupplierAsync(_unitOfWork, request.SupplierId);
+
+            await ProcurementGuard.EnsureMaterialsActiveAsync(
+                _unitOfWork, request.Items.Select(x => x.MaterialId));
+
+            ApplyHeader(po, request);
+            po.UpdatedDate = DateTime.Now;
+
+            _unitOfWork.PurchaseOrders.ReplaceItems(po, BuildItems(request));
+
+            await _unitOfWork.SaveChangesAsync();
+        }
+
+        private static void ApplyHeader(PurchaseOrder po, CreatePurchaseOrderRequest request)
+        {
+            var currency = request.Currency.Trim().ToUpperInvariant();
+
+            var exchangeRate = currency == "VND" ? 1m : request.ExchangeRate;
+
+            var (total, totalVnd) = PurchaseOrderAmounts.Calculate(
+                request.Items.Select(x => (x.Quantity, x.UnitPrice)),
+                exchangeRate);
+
+            po.SupplierId = request.SupplierId;
+            po.OrderDate = request.OrderDate;
+            po.ExpectedDeliveryDate = request.ExpectedDeliveryDate;
+            po.Currency = currency;
+            po.ExchangeRate = exchangeRate;
+            po.TotalAmount = total;
+            po.TotalAmountVnd = totalVnd;
+            po.Notes = request.Notes;
+        }
+
+        private static List<PurchaseOrderItem> BuildItems(CreatePurchaseOrderRequest request)
+        {
+            return request.Items.Select(item => new PurchaseOrderItem
+            {
+                MaterialId = item.MaterialId,
+                Quantity = item.Quantity,
+                UnitPrice = item.UnitPrice,
+                ReceivedQty = 0,
+                RejectedQty = 0,
+                Notes = item.Notes
+            }).ToList();
+        }
+
+        public async Task<PagedResponse<PurchaseOrderListResponse>> GetAllAsync(
+            PurchaseOrderFilterRequest request)
+        {
+            request.Normalize();
+
+            var (items, totalCount) = await _unitOfWork.PurchaseOrders.GetFilteredListAsync(
                 request.Statuses,
                 request.SupplierId,
                 request.FromDate,
-                toDateExclusive);
+                request.ToDate?.AddDays(1),
+                request.Page,
+                request.PageSize);
+
+            return new PagedResponse<PurchaseOrderListResponse>(items, totalCount, request);
+        }
+
+        public async Task<List<StatusHistoryResponse>> GetHistoryAsync(int id)
+        {
+            if (!await _unitOfWork.PurchaseOrders.ExistsAsync(x => x.Id == id))
+            {
+                throw new NotFoundException(
+                    "Purchase Order not found.",
+                    "PURCHASE_ORDER_NOT_FOUND");
+            }
+
+            return await _unitOfWork.StatusHistories
+                .GetResponsesAsync(DocumentTypes.PurchaseOrder, id);
         }
 
         public async Task<PurchaseOrderDetailResponse?> GetByIdAsync(int id)
@@ -388,7 +361,7 @@ namespace PurchaseManagement.Infrastructure.Services
                 roleName == "PurchaseManager" ||
                 roleName == "Admin";
 
-            string? returnReason = null;
+            string? reason = null;
 
             // 4. Validate transition and permission
             if (currentStatus == "Draft" && targetStatus == "Submitted")
@@ -423,6 +396,19 @@ namespace PurchaseManagement.Infrastructure.Services
                         "FORBIDDEN_STATUS_TRANSITION");
                 }
 
+                // Người duyệt phải khác người submit; PO tạo trực tiếp thì khác cả người tạo.
+                // PO convert từ báo giá do PurchaseManager bấm convert, nên chỉ xét người submit.
+                var submittedByUserId = await _unitOfWork.StatusHistories
+                    .GetLastActorAsync(DocumentTypes.PurchaseOrder, po.Id, "Submitted");
+
+                if (submittedByUserId == userId ||
+                    (po.QuotationId == null && po.CreatedByUserId == userId))
+                {
+                    throw new ForbiddenException(
+                        "You cannot approve a Purchase Order that you created or submitted.",
+                        "PO_SELF_APPROVAL_FORBIDDEN");
+                }
+
                 po.ApprovedByUserId = userId;
             }
             else if (currentStatus == "Submitted" && targetStatus == "Draft")
@@ -434,11 +420,9 @@ namespace PurchaseManagement.Infrastructure.Services
                         "FORBIDDEN_STATUS_TRANSITION");
                 }
 
-                returnReason = request.ReturnReason?.Trim();
+                reason = request.ReturnReason?.Trim();
 
-                if (string.IsNullOrWhiteSpace(returnReason) ||
-                    returnReason.Length < 10 ||
-                    returnReason.Length > 500)
+                if (!IsValidReason(reason))
                 {
                     throw new BusinessRuleException(
                         "Return reason is required and must contain 10 to 500 characters.",
@@ -463,6 +447,32 @@ namespace PurchaseManagement.Infrastructure.Services
                         "FORBIDDEN_STATUS_TRANSITION");
                 }
             }
+            else if (currentStatus == "PartialReceived" && targetStatus == "Closed")
+            {
+                // Đóng thiếu: NCC không giao nốt phần còn lại.
+                if (!isPurchaseManagerOrAbove)
+                {
+                    throw new ForbiddenException(
+                        "Only PurchaseManager or Admin can close a PO.",
+                        "FORBIDDEN_STATUS_TRANSITION");
+                }
+
+                if (HasActiveGoodsReceipt(po))
+                {
+                    throw new ConflictException(
+                        "Purchase Order cannot be closed while a Goods Receipt is Pending, QCInProgress or QCPassed.",
+                        "PO_HAS_ACTIVE_GOODS_RECEIPT");
+                }
+
+                reason = request.CloseReason?.Trim();
+
+                if (!IsValidReason(reason))
+                {
+                    throw new BusinessRuleException(
+                        "Close reason is required and must contain 10 to 500 characters when the PO is not fully received.",
+                        "INVALID_CLOSE_REASON");
+                }
+            }
             else
             {
                 throw new BusinessRuleException(
@@ -474,35 +484,35 @@ namespace PurchaseManagement.Infrastructure.Services
             po.Status = targetStatus;
             po.UpdatedDate = DateTime.Now;
 
-            // 6. Save database changes
+            // 6. Save the new status together with its history
+            _unitOfWork.StatusHistories.Add(
+                DocumentTypes.PurchaseOrder, po.Id, currentStatus, targetStatus, userId, reason);
+
             await _unitOfWork.SaveChangesAsync();
 
-            // 7. Audit logging after successful database save
-            if (targetStatus == "Draft" && currentStatus == "Submitted")
-            {
-                _logger.LogInformation(
-                    "Purchase Order {PONumber} was returned to Draft. " +
-                    "PreviousStatus: {PreviousStatus}, NewStatus: {NewStatus}, " +
-                    "UserId: {UserId}, ReturnReason: {ReturnReason}",
-                    po.Ponumber,
-                    currentStatus,
-                    targetStatus,
-                    userId,
-                    returnReason);
-            }
-            else
-            {
-                _logger.LogInformation(
-                    "Purchase Order {PONumber} status changed. " +
-                    "PreviousStatus: {PreviousStatus}, NewStatus: {NewStatus}, " +
-                    "UserId: {UserId}",
-                    po.Ponumber,
-                    currentStatus,
-                    targetStatus,
-                    userId);
-            }
+            _logger.LogInformation(
+                "Purchase Order {PONumber} status changed. " +
+                "PreviousStatus: {PreviousStatus}, NewStatus: {NewStatus}, " +
+                "UserId: {UserId}, Reason: {Reason}",
+                po.Ponumber,
+                currentStatus,
+                targetStatus,
+                userId,
+                reason);
         }
 
+        private static bool IsValidReason([NotNullWhen(true)] string? reason)
+        {
+            return reason is { Length: >= 10 and <= 500 };
+        }
+
+        private static bool HasActiveGoodsReceipt(PurchaseOrder po)
+        {
+            return po.GoodsReceipts.Any(goodsReceipt =>
+                goodsReceipt.Status == "Pending" ||
+                goodsReceipt.Status == "QCInProgress" ||
+                goodsReceipt.Status == "QCPassed");
+        }
 
         public async Task CancelAsync(
             int id,
@@ -530,10 +540,7 @@ namespace PurchaseManagement.Infrastructure.Services
             }
 
             // 3. Block cancellation while an active Goods Receipt exists
-            if (po.GoodsReceipts.Any(goodsReceipt =>
-                goodsReceipt.Status == "Pending" ||
-                goodsReceipt.Status == "QCInProgress" ||
-                goodsReceipt.Status == "QCPassed"))
+            if (HasActiveGoodsReceipt(po))
             {
                 throw new ConflictException(
                     "Purchase Order cannot be cancelled while a Goods Receipt is Pending, QCInProgress or QCPassed.",
@@ -543,9 +550,7 @@ namespace PurchaseManagement.Infrastructure.Services
             // 4. Validate cancellation reason
             var cancelReason = request.CancelReason?.Trim();
 
-            if (string.IsNullOrWhiteSpace(cancelReason) ||
-                cancelReason.Length < 10 ||
-                cancelReason.Length > 500)
+            if (!IsValidReason(cancelReason))
             {
                 throw new BusinessRuleException(
                     "Cancel reason is required and must contain 10 to 500 characters.",
@@ -586,6 +591,9 @@ namespace PurchaseManagement.Infrastructure.Services
             po.CancelledDate = now;
             po.UpdatedDate = now;
 
+            _unitOfWork.StatusHistories.Add(
+                DocumentTypes.PurchaseOrder, po.Id, currentStatus, "Cancelled", userId, cancelReason);
+
             await _unitOfWork.SaveChangesAsync();
 
             // 8. Audit logging
@@ -612,43 +620,9 @@ namespace PurchaseManagement.Infrastructure.Services
         }
 
 
-        //public async Task<List<PurchaseOrderListResponse>> GetPendingApprovalAsync()
-        //{
-        //    var purchaseOrders = await _unitOfWork.PurchaseOrders
-        //        .GetFilteredWithDetailsAsync(
-        //            new List<string> { "Submitted" },
-        //            null,
-        //            null,
-        //            null);
-
-        //    return purchaseOrders.Select(po => new PurchaseOrderListResponse
-        //    {
-        //        Id = po.Id,
-        //        PONumber = po.Ponumber,
-
-        //        SupplierId = po.SupplierId,
-        //        SupplierCode = po.Supplier.Code,
-        //        SupplierName = po.Supplier.Name,
-
-        //        Status = po.Status,
-        //        OrderDate = po.OrderDate,
-        //        ExpectedDeliveryDate = po.ExpectedDeliveryDate,
-
-        //        Currency = po.Currency,
-        //        TotalAmount = po.TotalAmount,
-        //        TotalAmountVnd = po.TotalAmountVnd,
-
-        //        CreatedDate = po.CreatedDate
-        //    }).ToList();
-        //}
-
         public async Task<List<PurchaseOrderListResponse>> GetPendingApprovalAsync()
         {
-            return await _unitOfWork.PurchaseOrders.GetFilteredListAsync(
-                new List<string> { "Submitted" },
-                null,
-                null,
-                null);
+            return await _unitOfWork.PurchaseOrders.GetPendingApprovalAsync();
         }
 
     }

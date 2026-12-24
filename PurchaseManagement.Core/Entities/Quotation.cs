@@ -35,6 +35,8 @@ public partial class Quotation
 
     public DateTime? UpdatedDate { get; set; }
 
+    public byte[] RowVersion { get; set; }
+
     [ForeignKey("CreatedByUserId")]
     [InverseProperty("Quotations")]
     public virtual User CreatedByUser { get; set; }

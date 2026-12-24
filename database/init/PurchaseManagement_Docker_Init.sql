@@ -8,6 +8,10 @@
 
 :ON ERROR EXIT
 
+-- Bắt buộc cho filtered index (sqlcmd mặc định tắt).
+SET QUOTED_IDENTIFIER ON;
+GO
+
 USE master;
 GO
 
@@ -158,6 +162,7 @@ CREATE TABLE Quotations (
     Notes           NVARCHAR(500)  NULL,
     CreatedDate     DATETIME2      NOT NULL DEFAULT GETUTCDATE(),
     UpdatedDate     DATETIME2      NULL,
+    RowVersion      ROWVERSION     NOT NULL,
     CONSTRAINT FK_Quotations_Suppliers FOREIGN KEY (SupplierId) REFERENCES Suppliers(Id),
     CONSTRAINT FK_Quotations_Users     FOREIGN KEY (CreatedByUserId) REFERENCES Users(Id),
     CONSTRAINT CK_Quotations_Status    CHECK (Status IN ('Draft','Sent','QuoteReceived','Approved','Converted','Rejected','Expired'))
@@ -208,8 +213,14 @@ CREATE TABLE PurchaseOrders (
     CONSTRAINT FK_PO_CreatedBy    FOREIGN KEY (CreatedByUserId)  REFERENCES Users(Id),
     CONSTRAINT FK_PO_ApprovedBy   FOREIGN KEY (ApprovedByUserId) REFERENCES Users(Id),
     CONSTRAINT CK_PO_Status CHECK (Status IN ('Draft','Submitted','Approved','Ordered','PartialReceived','FullyReceived','Closed','Cancelled')),
-    CONSTRAINT CK_PO_Dates  CHECK (ExpectedDeliveryDate > OrderDate)
+    CONSTRAINT CK_PO_Dates  CHECK (ExpectedDeliveryDate > OrderDate),
+    CONSTRAINT CK_PO_Currency CHECK (Currency IN ('VND','USD','EUR','CNY'))
 );
+
+-- Một báo giá chỉ được convert thành một PO.
+CREATE UNIQUE INDEX UX_PO_QuotationId
+    ON PurchaseOrders(QuotationId)
+    WHERE QuotationId IS NOT NULL;
 
 -- ============================================================
 -- 12. PURCHASE ORDER ITEMS
@@ -246,7 +257,7 @@ CREATE TABLE GoodsReceipts (
     RowVersion        ROWVERSION    NOT NULL,
     CONSTRAINT FK_GRN_PO        FOREIGN KEY (PurchaseOrderId)  REFERENCES PurchaseOrders(Id),
     CONSTRAINT FK_GRN_Users     FOREIGN KEY (ReceivedByUserId) REFERENCES Users(Id),
-    CONSTRAINT CK_GRN_Status    CHECK (Status IN ('Pending','QCInProgress','QCPassed','QCFailed','StockUpdated'))
+    CONSTRAINT CK_GRN_Status    CHECK (Status IN ('Pending','QCInProgress','QCPassed','QCFailed','StockUpdated','Reversed'))
 );
 
 -- ============================================================
@@ -275,6 +286,7 @@ CREATE TABLE QCResults (
     SampleQty           DECIMAL(12,2) NOT NULL CHECK (SampleQty > 0),
     PassedQty           DECIMAL(12,2) NOT NULL CHECK (PassedQty >= 0),
     FailedQty           DECIMAL(12,2) NOT NULL CHECK (FailedQty >= 0),
+    AcceptedQty         DECIMAL(12,2) NOT NULL CHECK (AcceptedQty >= 0), -- lượng được phép nhập kho
     FailureReason       NVARCHAR(500) NULL,
     Result              NVARCHAR(20)  NOT NULL,
     Notes               NVARCHAR(500) NULL,
@@ -359,6 +371,57 @@ GO
 
 ALTER TABLE SupplierKPIs
 ADD QuantityAccuracy DECIMAL(5,2) NULL;
+GO
+
+-- ============================================================
+-- 20. DOCUMENT SEQUENCES (bộ đếm số chứng từ theo tiền tố)
+-- ============================================================
+CREATE TABLE DocumentSequences (
+    Prefix     NVARCHAR(40) NOT NULL PRIMARY KEY,
+    LastNumber INT          NOT NULL CHECK (LastNumber > 0)
+);
+
+-- ============================================================
+-- 21. DOCUMENT STATUS HISTORIES (ai đổi trạng thái, khi nào, vì sao)
+-- ============================================================
+CREATE TABLE DocumentStatusHistories (
+    Id              INT           IDENTITY(1,1) PRIMARY KEY,
+    DocumentType    NVARCHAR(20)  NOT NULL,
+    DocumentId      INT           NOT NULL,
+    FromStatus      NVARCHAR(30)  NULL,
+    ToStatus        NVARCHAR(30)  NOT NULL,
+    Reason          NVARCHAR(500) NULL,
+    ChangedByUserId INT           NULL, -- NULL = hệ thống tự chuyển
+    ChangedDate     DATETIME2     NOT NULL DEFAULT GETUTCDATE(),
+    CONSTRAINT FK_StatusHistories_Users FOREIGN KEY (ChangedByUserId) REFERENCES Users(Id),
+    CONSTRAINT CK_StatusHistories_Type  CHECK (DocumentType IN ('Quotation','PurchaseOrder','GoodsReceipt'))
+);
+CREATE INDEX IX_StatusHistories_Document ON DocumentStatusHistories(DocumentType, DocumentId, Id);
+
+-- ============================================================
+-- 22. STOCK TRANSACTIONS (sổ kho: chỉ thêm, không sửa, không xóa)
+-- ============================================================
+CREATE TABLE StockTransactions (
+    Id                 INT           IDENTITY(1,1) PRIMARY KEY,
+    MaterialId         INT           NOT NULL,
+    TransactionType    NVARCHAR(20)  NOT NULL,
+    Quantity           DECIMAL(12,2) NOT NULL CHECK (Quantity <> 0),
+    BalanceAfter       DECIMAL(12,2) NOT NULL CHECK (BalanceAfter >= 0),
+    GoodsReceiptItemId INT           NULL,
+    CreatedByUserId    INT           NULL,
+    CreatedDate        DATETIME2     NOT NULL DEFAULT GETUTCDATE(),
+    Notes              NVARCHAR(500) NULL,
+    CONSTRAINT FK_StockTransactions_Materials FOREIGN KEY (MaterialId)         REFERENCES Materials(Id),
+    CONSTRAINT FK_StockTransactions_GRNItems  FOREIGN KEY (GoodsReceiptItemId) REFERENCES GoodsReceiptItems(Id),
+    CONSTRAINT FK_StockTransactions_Users     FOREIGN KEY (CreatedByUserId)    REFERENCES Users(Id),
+    CONSTRAINT CK_StockTransactions_Type      CHECK (TransactionType IN ('Opening','Receipt','ReceiptReversal'))
+);
+CREATE INDEX IX_StockTransactions_Material ON StockTransactions(MaterialId, Id);
+-- Mỗi dòng phiếu nhập chỉ được cộng kho một lần và đảo một lần.
+CREATE UNIQUE INDEX UX_StockTransactions_GRNItem_Type
+    ON StockTransactions(GoodsReceiptItemId, TransactionType)
+    WHERE GoodsReceiptItemId IS NOT NULL;
+GO
 
 
 -- ============================================================
@@ -527,7 +590,7 @@ GO
 -- ============================================================
 SET IDENTITY_INSERT Quotations ON;
 INSERT INTO Quotations (Id, QuotationNumber, SupplierId, CreatedByUserId, Status, ValidUntilDate, Notes) VALUES
-(1, 'RFQ-2025-01-001', 1, 3, 'Approved',      '2025-12-31', N'RFQ vải Q1 2025'),
+(1, 'RFQ-2025-01-001', 1, 3, 'Converted',     '2025-12-31', N'RFQ vải Q1 2025'),
 (2, 'RFQ-2025-01-002', 2, 3, 'QuoteReceived', '2025-12-31', N'RFQ đế cao su Q1 2025'),
 (3, 'RFQ-2025-02-001', 3, 4, 'Converted',     '2025-12-31', N'RFQ keo Hàn Quốc'),
 (4, 'RFQ-2025-03-001', 4, 3, 'Sent',          '2025-12-31', N'RFQ phụ liệu tháng 3'),
@@ -554,11 +617,11 @@ GO
 SET IDENTITY_INSERT PurchaseOrders ON;
 INSERT INTO PurchaseOrders (Id, PONumber, SupplierId, QuotationId, CreatedByUserId, ApprovedByUserId, Status, OrderDate, ExpectedDeliveryDate, ActualDeliveryDate, Currency, ExchangeRate, TotalAmount, TotalAmountVND, Notes) VALUES
 (1, 'PO-2025-01-001', 1, 1, 3, 2, 'Closed',         '2025-01-05', '2025-01-15', '2025-01-14', 'VND', 1,      44000000,  44000000,  N'Vải tháng 1'),
-(2, 'PO-2025-01-002', 2, NULL, 3, 2, 'FullyReceived','2025-01-10', '2025-01-25', '2025-01-24', 'VND', 1,      68500000,  68500000,  N'Đế tháng 1'),
-(3, 'PO-2025-02-001', 3, 3, 4, 2, 'Ordered',         '2025-02-03', '2025-02-20', NULL,         'USD', 24500,  1077.5,    26403750,  N'Keo nhập Hàn'),
+(2, 'PO-2025-01-002', 2, NULL, 3, 2, 'FullyReceived','2025-01-10', '2025-01-25', '2025-01-25', 'VND', 1,      89500000,  89500000,  N'Đế tháng 1'),
+(3, 'PO-2025-02-001', 3, 3, 4, 2, 'Ordered',         '2025-02-03', '2025-02-20', NULL,         'USD', 24500,  1135,      27807500,  N'Keo nhập Hàn'),
 (4, 'PO-2025-03-001', 1, NULL, 3, 2, 'Approved',     '2025-03-01', '2025-03-15', NULL,         'VND', 1,      62000000,  62000000,  N'Vải tháng 3'),
-(5, 'PO-2025-03-002', 4, NULL, 3, NULL, 'Submitted',  '2025-03-05', '2025-03-20', NULL,         'VND', 1,      31500000,  31500000,  N'Phụ liệu tháng 3'),
-(6, 'PO-2025-03-003', 6, NULL, 4, NULL, 'Draft',      '2025-03-10', '2025-03-25', NULL,         'VND', 1,      16250000,  16250000,  N'Bao bì Q2');
+(5, 'PO-2025-03-002', 4, NULL, 3, NULL, 'Submitted',  '2025-03-05', '2025-03-20', NULL,         'VND', 1,      44000000,  44000000,  N'Phụ liệu tháng 3'),
+(6, 'PO-2025-03-003', 6, NULL, 4, NULL, 'Draft',      '2025-03-10', '2025-03-25', NULL,         'VND', 1,      17500000,  17500000,  N'Bao bì Q2');
 SET IDENTITY_INSERT PurchaseOrders OFF;
 GO
 
@@ -567,7 +630,7 @@ INSERT INTO PurchaseOrderItems (PurchaseOrderId, MaterialId, Quantity, UnitPrice
 (1, 1, 1000, 44000, 1000, 0),
 (2, 4, 2000, 34000, 2000, 50),
 (2, 5, 1000, 21500, 1000, 0),
-(3, 7, 200,  4.3,   100,  0),
+(3, 7, 200,  4.3,   0,    0),
 (3, 8, 100,  2.75,  0,    0),
 (4, 1, 1000, 44000, 0,    0),
 (4, 3, 300,  60000, 0,    0),
@@ -583,8 +646,9 @@ GO
 SET IDENTITY_INSERT GoodsReceipts ON;
 INSERT INTO GoodsReceipts (Id, GRNNumber, PurchaseOrderId, ReceivedByUserId, ReceiptDate, DeliveryNote, Status, IsOnTime, Notes) VALUES
 (1, 'GRN-2025-01-001', 1, 5, '2025-01-14', 'DN-NL-20250114', 'StockUpdated', 1, N'Nhận đủ, chất lượng tốt'),
-(2, 'GRN-2025-01-002', 2, 5, '2025-01-24', 'DN-CS-20250124', 'StockUpdated', 1, N'Nhận đủ, có 50 đôi bị lỗi'),
-(3, 'GRN-2025-02-001', 3, 6, '2025-02-15', 'DN-KR-20250215', 'QCPassed',     1, N'Nhận 100kg keo, chờ QC');
+(2, 'GRN-2025-01-002', 2, 5, '2025-01-24', 'DN-CS-20250124', 'StockUpdated', 1, N'Có 50 đôi đế cao su bị lỗi, NCC giao bù'),
+(3, 'GRN-2025-02-001', 3, 6, '2025-02-15', 'DN-KR-20250215', 'QCPassed',     1, N'Nhận 100kg keo, đã QC, chờ cập nhật kho'),
+(4, 'GRN-2025-01-003', 2, 5, '2025-01-25', 'DN-CS-20250125', 'StockUpdated', 1, N'NCC giao bù 50 đôi lỗi');
 SET IDENTITY_INSERT GoodsReceipts OFF;
 GO
 
@@ -594,17 +658,19 @@ INSERT INTO GoodsReceiptItems (Id, GoodsReceiptId, PurchaseOrderItemId, Material
 (1, 1, 1, 1, 1000),
 (2, 2, 2, 4, 2000),
 (3, 2, 3, 5, 1000),
-(4, 3, 4, 7, 100);
+(4, 3, 4, 7, 100),
+(5, 4, 2, 4, 50);
 SET IDENTITY_INSERT GoodsReceiptItems OFF;
 GO
 
 -- QC Results
 SET IDENTITY_INSERT QCResults ON;
-INSERT INTO QCResults (Id, GoodsReceiptItemId, InspectedByUserId, InspectedDate, SampleQty, PassedQty, FailedQty, FailureReason, Result) VALUES
-(1, 1, 6, '2025-01-14', 50, 50, 0,  NULL,                    'Pass'),
-(2, 2, 6, '2025-01-24', 100, 50, 50, N'Đế bị rỗ bề mặt, sai kích thước', 'Fail'),
-(3, 3, 6, '2025-01-24', 50, 50, 0,  NULL,                    'Pass'),
-(4, 4, 6, '2025-02-15', 20, 20, 0,  NULL,                    'Pass');
+INSERT INTO QCResults (Id, GoodsReceiptItemId, InspectedByUserId, InspectedDate, SampleQty, PassedQty, FailedQty, AcceptedQty, FailureReason, Result) VALUES
+(1, 1, 6, '2025-01-14', 50, 50, 0, 1000,  NULL,                    'Pass'),
+(2, 2, 6, '2025-01-24', 100, 50, 50, 1950, N'Đế bị rỗ bề mặt, sai kích thước', 'ConditionalPass'),
+(3, 3, 6, '2025-01-24', 50, 50, 0, 1000,  NULL,                    'Pass'),
+(4, 4, 6, '2025-02-15', 20, 20, 0, 100,   NULL,                    'Pass'),
+(5, 5, 6, '2025-01-25', 50, 50, 0, 50,    NULL,                    'Pass');
 SET IDENTITY_INSERT QCResults OFF;
 GO
 
@@ -630,13 +696,71 @@ GO
 SET IDENTITY_INSERT Invoices ON;
 INSERT INTO Invoices (Id, InvoiceNumber, SupplierId, PurchaseOrderId, InvoiceDate, DueDate, TotalAmount, Currency, Status) VALUES
 (1, 'INV-NL-20250115', 1, 1, '2025-01-15', '2025-02-14', 44000000, 'VND', 'FullyPaid'),
-(2, 'INV-CS-20250125', 2, 2, '2025-01-25', '2025-03-10', 68500000, 'VND', 'FullyPaid');
+(2, 'INV-CS-20250125', 2, 2, '2025-01-25', '2025-03-10', 89500000, 'VND', 'FullyPaid');
 SET IDENTITY_INSERT Invoices OFF;
 GO
 
 INSERT INTO Payments (InvoiceId, PaidByUserId, PaymentDate, Amount, Currency, PaymentMethod, Reference) VALUES
 (1, 2, '2025-02-10', 44000000, 'VND', N'Chuyển khoản', 'TT-20250210-001'),
-(2, 2, '2025-03-05', 68500000, 'VND', N'Chuyển khoản', 'TT-20250305-001');
+(2, 2, '2025-03-05', 89500000, 'VND', N'Chuyển khoản', 'TT-20250305-001');
+GO
+
+-- ============================================================
+-- SEED: bộ đếm số chứng từ và số dư đầu sổ kho
+-- ============================================================
+INSERT INTO DocumentSequences (Prefix, LastNumber)
+SELECT s.Prefix, MAX(s.Number)
+FROM (
+    SELECT LEFT(d.Code, LEN(d.Code) - d.Tail) AS Prefix,
+           TRY_CAST(RIGHT(d.Code, d.Tail) AS INT) AS Number
+    FROM (
+        SELECT c.Code, NULLIF(CHARINDEX('-', REVERSE(c.Code)), 0) - 1 AS Tail
+        FROM (
+            SELECT PONumber AS Code FROM PurchaseOrders
+            UNION ALL SELECT GRNNumber FROM GoodsReceipts
+            UNION ALL SELECT QuotationNumber FROM Quotations
+            UNION ALL SELECT Code FROM Suppliers
+            UNION ALL SELECT Code FROM Materials
+        ) c
+    ) d
+) s
+WHERE s.Number > 0
+  AND NOT EXISTS (SELECT 1 FROM DocumentSequences x WHERE x.Prefix = s.Prefix)
+GROUP BY s.Prefix;
+
+INSERT INTO StockTransactions (MaterialId, TransactionType, Quantity, BalanceAfter, Notes)
+SELECT m.Id, 'Opening', m.CurrentStock, m.CurrentStock, N'Số dư khi bắt đầu mở sổ kho'
+FROM Materials m
+WHERE m.CurrentStock > 0
+  AND NOT EXISTS (SELECT 1 FROM StockTransactions t WHERE t.MaterialId = m.Id);
+GO
+
+-- ============================================================
+-- KIỂM TRA SEED: dừng ngay nếu dữ liệu mẫu không khớp
+-- ============================================================
+IF EXISTS (
+    SELECT 1
+    FROM PurchaseOrders p
+    JOIN PurchaseOrderItems i ON i.PurchaseOrderId = p.Id
+    GROUP BY p.Id, p.TotalAmount, p.TotalAmountVND, p.ExchangeRate
+    HAVING p.TotalAmount <> SUM(i.TotalPrice)
+        OR p.TotalAmountVND <> ROUND(p.TotalAmount * p.ExchangeRate, 2)
+)
+    THROW 50001, 'Seed error: PO total does not match its items.', 1;
+
+IF EXISTS (
+    SELECT 1
+    FROM PurchaseOrderItems i
+    OUTER APPLY (
+        SELECT SUM(q.AcceptedQty) AS Accepted
+        FROM GoodsReceiptItems gi
+        JOIN GoodsReceipts g ON g.Id = gi.GoodsReceiptId AND g.Status = 'StockUpdated'
+        JOIN QCResults q ON q.GoodsReceiptItemId = gi.Id
+        WHERE gi.PurchaseOrderItemId = i.Id
+    ) r
+    WHERE i.ReceivedQty <> ISNULL(r.Accepted, 0) OR i.ReceivedQty > i.Quantity
+)
+    THROW 50002, 'Seed error: PO received quantity does not match goods receipts.', 1;
 GO
 
 -- ============================================================
@@ -718,7 +842,7 @@ INSERT INTO dbo.DockerInitHistory
 VALUES
 (
     N'InitialSchemaSeed',
-    N'1.0.0'
+    N'1.1.0'
 );
 GO
 

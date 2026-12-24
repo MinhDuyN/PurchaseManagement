@@ -1,6 +1,7 @@
 ﻿using PurchaseManagement.Core.Entities;
 using PurchaseManagement.Core.Interfaces.Services;
 using PurchaseManagement.Core.Interfaces;
+using PurchaseManagement.Shared.DTOs.Common;
 using PurchaseManagement.Shared.DTOs.Quotation;
 using PurchaseManagement.Shared.Exceptions;
 using System;
@@ -22,45 +23,31 @@ namespace PurchaseManagement.Infrastructure.Services
             _currentUserService = currentUserService;
         }
 
-        public async Task<List<QuotationResponse>> GetAllAsync(QuotationFilterRequest filter)
+        public async Task<PagedResponse<QuotationResponse>> GetAllAsync(QuotationFilterRequest filter)
         {
-            DateTime? fromDate = filter.FromDate?
-                .ToDateTime(TimeOnly.MinValue);
+            filter.Normalize();
 
-            DateTime? toDateExclusive = filter.ToDate?
-                .AddDays(1)
-                .ToDateTime(TimeOnly.MinValue);
+            await _unitOfWork.Quotations.ExpireOverdueAsync(Today);
 
-            var quotations = await _unitOfWork.Quotations
+            var (quotations, totalCount) = await _unitOfWork.Quotations
                 .GetFilteredWithDetailsAsync(
                     filter.Status,
                     filter.SupplierId,
-                    fromDate,
-                    toDateExclusive);
+                    filter.FromDate?.ToDateTime(TimeOnly.MinValue),
+                    filter.ToDate?.AddDays(1).ToDateTime(TimeOnly.MinValue),
+                    filter.Page,
+                    filter.PageSize);
 
-            var hasChanges = false;
-
-            foreach (var quotation in quotations)
-            {
-                if (MarkExpiredIfNeeded(quotation))
-                {
-                    _unitOfWork.Quotations.Update(quotation);
-                    hasChanges = true;
-                }
-            }
-
-            if (hasChanges)
-            {
-                await _unitOfWork.SaveChangesAsync();
-            }
-
-            return quotations
-                .Select(MapToResponse)
-                .ToList();
+            return new PagedResponse<QuotationResponse>(
+                quotations.Select(MapToResponse), totalCount, filter);
         }
+
+        private static DateOnly Today => DateOnly.FromDateTime(DateTime.Today);
 
         public async Task<QuotationResponse> GetByIdAsync(int id)
         {
+            await _unitOfWork.Quotations.ExpireOverdueAsync(Today);
+
             var quotation = await _unitOfWork.Quotations
                 .GetWithDetailsByIdAsync(id);
 
@@ -71,13 +58,20 @@ namespace PurchaseManagement.Infrastructure.Services
                     "QUOTATION_NOT_FOUND");
             }
 
-            if (MarkExpiredIfNeeded(quotation))
+            return MapToResponse(quotation);
+        }
+
+        public async Task<List<StatusHistoryResponse>> GetHistoryAsync(int id)
+        {
+            if (!await _unitOfWork.Quotations.ExistsAsync(x => x.Id == id))
             {
-                _unitOfWork.Quotations.Update(quotation);
-                await _unitOfWork.SaveChangesAsync();
+                throw new NotFoundException(
+                    "Quotation not found.",
+                    "QUOTATION_NOT_FOUND");
             }
 
-            return MapToResponse(quotation);
+            return await _unitOfWork.StatusHistories
+                .GetResponsesAsync(DocumentTypes.Quotation, id);
         }
 
         private static QuotationResponse MapToResponse(Quotation quotation)
@@ -122,116 +116,63 @@ namespace PurchaseManagement.Infrastructure.Services
                 throw new UnauthorizedAccessException("Current user is not available.");
             }
 
-            var supplier = await _unitOfWork.Suppliers
-                .GetByIdAsync(request.SupplierId);
+            var userId = _currentUserService.UserId.Value;
 
-            if (supplier == null)
+            await ProcurementGuard.GetUsableSupplierAsync(_unitOfWork, request.SupplierId);
+
+            await ProcurementGuard.EnsureMaterialsActiveAsync(
+                _unitOfWork, request.Items.Select(x => x.MaterialId));
+
+            var now = DateTime.Now;
+
+            var quotation = new Quotation
             {
-                throw new NotFoundException(
-                    "Supplier not found.",
-                    "SUPPLIER_NOT_FOUND");
-            }
-
-            if (!supplier.IsActive)
-            {
-                throw new ConflictException(
-                    "Supplier is inactive.",
-                    "SUPPLIER_INACTIVE");
-            }
-
-            if (supplier.Status == "Blacklisted")
-            {
-                throw new ConflictException(
-                    "Supplier is blacklisted.",
-                    "SUPPLIER_BLACKLISTED");
-            }
-
-            foreach (var item in request.Items)
-            {
-                var material = await _unitOfWork.Materials
-                    .GetByIdAsync(item.MaterialId);
-
-                if (material == null)
+                SupplierId = request.SupplierId,
+                CreatedByUserId = userId,
+                Status = "Draft",
+                ValidUntilDate = request.ValidUntilDate,
+                Notes = request.Notes,
+                CreatedDate = now,
+                QuotationItems = request.Items.Select(item => new QuotationItem
                 {
-                    throw new NotFoundException(
-                        $"Material with id {item.MaterialId} not found.",
-                        "MATERIAL_NOT_FOUND");
-                }
-            }
+                    MaterialId = item.MaterialId,
+                    RequestedQty = item.RequestedQty,
+                    UnitPrice = item.UnitPrice,
+                    Currency = item.Currency,
+                    DeliveryDays = item.DeliveryDays,
+                    Notes = item.Notes
+                }).ToList()
+            };
 
-            var quotationNumber = await GenerateQuotationNumberAsync();
-
-            await _unitOfWork.BeginTransactionAsync();
-
-            try
+            await _unitOfWork.ExecuteInTransactionAsync(async () =>
             {
-                var quotation = new Quotation
-                {
-                    QuotationNumber = quotationNumber,
-                    SupplierId = request.SupplierId,
-                    CreatedByUserId = _currentUserService.UserId.Value,
-                    Status = "Draft",
-                    ValidUntilDate = request.ValidUntilDate,
-                    Notes = request.Notes,
-                    CreatedDate = DateTime.Now
-                };
+                quotation.QuotationNumber = await _unitOfWork.DocumentNumbers
+                    .NextAsync($"RFQ-{now:yyyy-MM}-", 6);
 
                 await _unitOfWork.Quotations.AddAsync(quotation);
 
-                foreach (var item in request.Items)
-                {
-                    var quotationItem = new QuotationItem
-                    {
-                        MaterialId = item.MaterialId,
-                        RequestedQty = item.RequestedQty,
-                        UnitPrice = item.UnitPrice,
-                        Currency = item.Currency,
-                        DeliveryDays = item.DeliveryDays,
-                        Notes = item.Notes
-                    };
+                await _unitOfWork.SaveChangesAsync();
 
-                    quotation.QuotationItems.Add(quotationItem);
-                }
+                _unitOfWork.StatusHistories.Add(
+                    DocumentTypes.Quotation, quotation.Id, null, "Draft", userId);
 
                 await _unitOfWork.SaveChangesAsync();
 
-                await _unitOfWork.CommitTransactionAsync();
+                return quotation.Id;
+            });
 
-                return new QuotationResponse
-                {
-                    Id = quotation.Id,
-                    QuotationNumber = quotation.QuotationNumber,
-                    SupplierId = quotation.SupplierId,
-                    SupplierCode = supplier.Code,
-                    SupplierName = supplier.Name,
-                    CreatedByUserId = quotation.CreatedByUserId,
-                    Status = quotation.Status,
-                    ValidUntilDate = quotation.ValidUntilDate,
-                    Notes = quotation.Notes,
-                    CreatedDate = quotation.CreatedDate,
-                    UpdatedDate = quotation.UpdatedDate,
-
-                    Items = request.Items.Select(item => new QuotationItemResponse
-                    {
-                        MaterialId = item.MaterialId,
-                        RequestedQty = item.RequestedQty,
-                        UnitPrice = item.UnitPrice,
-                        Currency = item.Currency,
-                        DeliveryDays = item.DeliveryDays,
-                        Notes = item.Notes
-                    }).ToList()
-                };
-            }
-            catch
-            {
-                await _unitOfWork.RollbackTransactionAsync();
-                throw;
-            }
+            return MapToResponse(
+                (await _unitOfWork.Quotations.GetWithDetailsByIdAsync(quotation.Id))!);
         }
 
-        public async Task<QuotationResponse> UpdateStatusAsync(int id,UpdateQuotationStatusRequest request)
+        /// <summary>Nhập giá nhà cung cấp phản hồi, khi báo giá đang ở Sent.</summary>
+        public async Task<QuotationResponse> UpdatePricesAsync(
+            int id, UpdateQuotationPricesRequest request)
         {
-            var quotation = await _unitOfWork.Quotations.GetByIdAsync(id);
+            await _unitOfWork.Quotations.ExpireOverdueAsync(Today);
+
+            var quotation = await _unitOfWork.Quotations
+                .GetWithDetailsByIdForUpdateAsync(id);
 
             if (quotation == null)
             {
@@ -240,14 +181,57 @@ namespace PurchaseManagement.Infrastructure.Services
                     "QUOTATION_NOT_FOUND");
             }
 
-            if (MarkExpiredIfNeeded(quotation))
+            if (quotation.Status != "Sent")
             {
-                _unitOfWork.Quotations.Update(quotation);
-                await _unitOfWork.SaveChangesAsync();
+                throw new ConflictException(
+                    "Prices can only be entered while the quotation is Sent.",
+                    "QUOTATION_PRICES_NOT_EDITABLE");
+            }
 
+            if (request.Items.GroupBy(x => x.QuotationItemId).Any(g => g.Count() > 1))
+            {
                 throw new BusinessRuleException(
-                    "Quotation has expired and cannot change status.",
-                    "QUOTATION_EXPIRED");
+                    "Duplicate QuotationItemId is not allowed.",
+                    "QUOTATION_DUPLICATE_ITEM");
+            }
+
+            foreach (var price in request.Items)
+            {
+                var item = quotation.QuotationItems
+                    .FirstOrDefault(x => x.Id == price.QuotationItemId);
+
+                if (item == null)
+                {
+                    throw new BusinessRuleException(
+                        $"Quotation Item {price.QuotationItemId} does not belong to this quotation.",
+                        "QUOTATION_ITEM_NOT_FOUND");
+                }
+
+                item.UnitPrice = price.UnitPrice;
+                item.Currency = price.Currency.Trim().ToUpperInvariant();
+                item.DeliveryDays = price.DeliveryDays;
+            }
+
+            quotation.UpdatedDate = DateTime.Now;
+
+            await _unitOfWork.SaveChangesAsync();
+
+            return MapToResponse(
+                (await _unitOfWork.Quotations.GetWithDetailsByIdAsync(id))!);
+        }
+
+        public async Task<QuotationResponse> UpdateStatusAsync(int id,UpdateQuotationStatusRequest request)
+        {
+            await _unitOfWork.Quotations.ExpireOverdueAsync(Today);
+
+            var quotation = await _unitOfWork.Quotations
+                .GetWithDetailsByIdForUpdateAsync(id);
+
+            if (quotation == null)
+            {
+                throw new NotFoundException(
+                    "Quotation not found.",
+                    "QUOTATION_NOT_FOUND");
             }
 
             if (quotation.Status == "Expired")
@@ -293,6 +277,8 @@ namespace PurchaseManagement.Infrastructure.Services
                         "You do not have permission to receive quotation prices.",
                         "FORBIDDEN_STATUS_TRANSITION");
                 }
+
+                EnsureFullyPriced(quotation);
             }
             else if (targetStatus == "Approved" && currentStatus == "QuoteReceived")
             {
@@ -329,7 +315,9 @@ namespace PurchaseManagement.Infrastructure.Services
             quotation.Status = targetStatus;
             quotation.UpdatedDate = DateTime.Now;
 
-            _unitOfWork.Quotations.Update(quotation);
+            _unitOfWork.StatusHistories.Add(
+                DocumentTypes.Quotation, quotation.Id, currentStatus, targetStatus, _currentUserService.UserId);
+
             await _unitOfWork.SaveChangesAsync();
 
             var updatedQuotation = await _unitOfWork.Quotations
@@ -345,49 +333,22 @@ namespace PurchaseManagement.Infrastructure.Services
             return MapToResponse(updatedQuotation);
         }
 
-        private static bool MarkExpiredIfNeeded(Quotation quotation)
+        private static void EnsureFullyPriced(Quotation quotation)
         {
-            var isFinalStatus =
-                quotation.Status == "Converted" ||
-                quotation.Status == "Rejected" ||
-                quotation.Status == "Expired";
-
-            if (isFinalStatus)
+            if (quotation.QuotationItems.Any(item => !item.UnitPrice.HasValue))
             {
-                return false;
+                throw new BusinessRuleException(
+                    "All quotation items must have a unit price.",
+                    "QUOTATION_ITEM_PRICE_MISSING");
             }
 
-            if (quotation.ValidUntilDate >= DateOnly.FromDateTime(DateTime.Today))
+            if (quotation.QuotationItems.Any(item =>
+                item.DeliveryDays == null || item.DeliveryDays <= 0))
             {
-                return false;
+                throw new BusinessRuleException(
+                    "All quotation items must have valid delivery days greater than zero.",
+                    "QUOTATION_DELIVERY_DAYS_INVALID");
             }
-
-            quotation.Status = "Expired";
-            quotation.UpdatedDate = DateTime.Now;
-
-            return true;
-        }
-
-        private async Task<string> GenerateQuotationNumberAsync()
-        {
-            var now = DateTime.Now;
-            var prefix = $"RFQ-{now:yyyy-MM}-";
-
-            var lastQuotation = await _unitOfWork.Quotations.GetLastQuotationNumberAsync(prefix);
-
-            var sequence = 1;
-
-            if (!string.IsNullOrEmpty(lastQuotation))
-            {
-                var number = lastQuotation.Substring(prefix.Length);
-
-                if (int.TryParse(number, out var lastNumber))
-                {
-                    sequence = lastNumber + 1;
-                }
-            }
-
-            return $"{prefix}{sequence:D6}";
         }
 
         public async Task<QuotationCompareResponse> CompareAsync(int materialId,DateTime? from,DateTime? to)
@@ -489,28 +450,6 @@ namespace PurchaseManagement.Infrastructure.Services
             };
         }
 
-        private async Task<string> GeneratePONumberAsync(DateTime now)
-        {
-            var prefix = $"PO-{now:yyyy}-{now:MM}-";
-
-            var lastPONumber = await _unitOfWork.PurchaseOrders
-                .GetLastPONumberAsync(prefix);
-
-            var sequence = 1;
-
-            if (!string.IsNullOrEmpty(lastPONumber))
-            {
-                var number = lastPONumber.Substring(prefix.Length);
-
-                if (int.TryParse(number, out var lastNumber))
-                {
-                    sequence = lastNumber + 1;
-                }
-            }
-
-            return $"{prefix}{sequence:D3}";
-        }
-
         public async Task<int> ConvertToPurchaseOrderAsync(int id)
         {
             var roleName = _currentUserService.RoleName;
@@ -523,6 +462,8 @@ namespace PurchaseManagement.Infrastructure.Services
                     "FORBIDDEN_CONVERT_QUOTATION");
             }
 
+            await _unitOfWork.Quotations.ExpireOverdueAsync(Today);
+
             var quotation = await _unitOfWork.Quotations
                 .GetWithDetailsByIdForUpdateAsync(id);
 
@@ -531,6 +472,13 @@ namespace PurchaseManagement.Infrastructure.Services
                 throw new NotFoundException(
                     "Quotation not found.",
                     "QUOTATION_NOT_FOUND");
+            }
+
+            if (quotation.Status == "Expired")
+            {
+                throw new BusinessRuleException(
+                    "Quotation has expired and cannot be converted.",
+                    "QUOTATION_EXPIRED");
             }
 
             if (quotation.Status != "Approved")
@@ -547,20 +495,13 @@ namespace PurchaseManagement.Infrastructure.Services
                     "QUOTATION_EMPTY");
             }
 
-            if (quotation.QuotationItems.Any(item => !item.UnitPrice.HasValue))
-            {
-                throw new BusinessRuleException(
-                    "All quotation items must have a unit price.",
-                    "QUOTATION_ITEM_PRICE_MISSING");
-            }
+            EnsureFullyPriced(quotation);
 
-            if (quotation.QuotationItems.Any(item =>
-                item.DeliveryDays == null || item.DeliveryDays <= 0))
-            {
-                throw new BusinessRuleException(
-                    "All quotation items must have valid delivery days greater than zero.",
-                    "QUOTATION_DELIVERY_DAYS_INVALID");
-            }
+            // Nhà cung cấp hoặc vật tư có thể đã bị ngừng sau khi báo giá được duyệt.
+            await ProcurementGuard.GetUsableSupplierAsync(_unitOfWork, quotation.SupplierId);
+
+            await ProcurementGuard.EnsureMaterialsActiveAsync(
+                _unitOfWork, quotation.QuotationItems.Select(x => x.MaterialId));
 
             var currencies = quotation.QuotationItems
                 .Select(item => item.Currency)
@@ -599,17 +540,17 @@ namespace PurchaseManagement.Infrastructure.Services
 
             var expectedDeliveryDate = orderDate.AddDays(maxDeliveryDays);
 
-            var poNumber = await GeneratePONumberAsync(now);
+            var userId = _currentUserService.UserId.Value;
 
-            var totalAmount = quotation.QuotationItems.Sum(item =>
-                item.RequestedQty * item.UnitPrice!.Value);
+            var (totalAmount, totalAmountVnd) = PurchaseOrderAmounts.Calculate(
+                quotation.QuotationItems.Select(x => (x.RequestedQty, x.UnitPrice!.Value)),
+                exchangeRate: 1m);
 
             var purchaseOrder = new PurchaseOrder
             {
-                Ponumber = poNumber,
                 SupplierId = quotation.SupplierId,
                 QuotationId = quotation.Id,
-                CreatedByUserId = _currentUserService.UserId.Value,
+                CreatedByUserId = userId,
 
                 Status = "Draft",
                 OrderDate = orderDate,
@@ -619,7 +560,7 @@ namespace PurchaseManagement.Infrastructure.Services
                 ExchangeRate = 1,
 
                 TotalAmount = totalAmount,
-                TotalAmountVnd = totalAmount,
+                TotalAmountVnd = totalAmountVnd,
 
                 CreatedDate = now
             };
@@ -641,27 +582,30 @@ namespace PurchaseManagement.Infrastructure.Services
                 purchaseOrder.PurchaseOrderItems.Add(purchaseOrderItem);
             }
 
-            await _unitOfWork.BeginTransactionAsync();
-
-            try
+            // Hai request convert cùng lúc: rowversion của báo giá và unique index
+            // trên PurchaseOrders.QuotationId bảo đảm chỉ một request thành công.
+            return await _unitOfWork.ExecuteInTransactionAsync(async () =>
             {
+                purchaseOrder.Ponumber = await _unitOfWork.DocumentNumbers
+                    .NextAsync($"PO-{now:yyyy-MM}-", 3);
+
                 await _unitOfWork.PurchaseOrders.AddAsync(purchaseOrder);
 
                 quotation.Status = "Converted";
-
-                _unitOfWork.Quotations.Update(quotation);
+                quotation.UpdatedDate = now;
 
                 await _unitOfWork.SaveChangesAsync();
 
-                await _unitOfWork.CommitTransactionAsync();
+                _unitOfWork.StatusHistories.Add(
+                    DocumentTypes.Quotation, quotation.Id, "Approved", "Converted", userId);
+
+                _unitOfWork.StatusHistories.Add(
+                    DocumentTypes.PurchaseOrder, purchaseOrder.Id, null, "Draft", userId);
+
+                await _unitOfWork.SaveChangesAsync();
 
                 return purchaseOrder.Id;
-            }
-            catch
-            {
-                await _unitOfWork.RollbackTransactionAsync();
-                throw;
-            }
+            });
         }
     }
 }

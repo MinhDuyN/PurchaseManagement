@@ -67,6 +67,10 @@ stateDiagram-v2
     Ordered --> PartialReceived: Cập nhật tồn kho, còn thiếu hàng
     Ordered --> FullyReceived: Cập nhật tồn kho, nhận đủ
     PartialReceived --> FullyReceived: Nhận đủ
+    PartialReceived --> Closed: Đóng thiếu, bắt buộc có lý do
+    FullyReceived --> PartialReceived: Đảo phiếu nhập
+    FullyReceived --> Ordered: Đảo phiếu nhập duy nhất
+    PartialReceived --> Ordered: Đảo phiếu nhập duy nhất
     FullyReceived --> Closed: PurchaseManager trở lên
     Draft --> Cancelled
     Submitted --> Cancelled
@@ -78,7 +82,7 @@ stateDiagram-v2
 - **Convert báo giá → PO:** chỉ báo giá `Approved`, do PurchaseManager/Admin thực hiện. Mọi dòng phải có đơn giá, số ngày giao > 0, cùng loại tiền (hiện chỉ VND). Ngày giao dự kiến = ngày đặt + số ngày giao lớn nhất; việc tạo PO và đổi báo giá sang `Converted` nằm trong một transaction.
 - **Purchase Order:** không tạo PO cho nhà cung cấp `Blacklisted`; hủy hoặc trả về Draft bắt buộc nhập lý do 10–500 ký tự; không hủy khi còn GRN `Pending`, `QCInProgress` hoặc `QCPassed`. Hỗ trợ ngoại tệ (lưu tỷ giá và `TotalAmountVnd`).
 - **Nhận hàng (GRN):** chỉ cho PO `Ordered`/`PartialReceived`; ngày nhận không ở tương lai và không trước ngày đặt; **không nhận vượt số lượng còn lại** (đã tính cả các phiếu đang chờ QC hoặc chờ cập nhật kho); `IsOnTime` tự tính.
-- **QC:** nhập đủ mọi dòng của phiếu; `PassedQty + FailedQty = SampleQty`; có hàng lỗi phải ghi lý do; `ConditionalPass` cần Warehouse quyết định chấp nhận hay không. Có dòng `Fail` thì phiếu thành `QCFailed`.
+- **QC:** nhập đủ mọi dòng của phiếu; `PassedQty + FailedQty = SampleQty`; có hàng lỗi phải ghi lý do; `ConditionalPass` cần Warehouse quyết định chấp nhận hay không. Kết quả tính theo từng dòng; phiếu chỉ thành `QCFailed` khi mọi dòng bị loại.
 - **Tồn kho:** `CurrentStock` không sửa được qua API vật tư; với GRN `QCPassed`, tồn kho và `ReceivedQty` của PO item tăng theo `ReceivedQty - FailedQty`, trong một transaction. Chỉ PO `Ordered` hoặc `PartialReceived` mới được QC/cập nhật tồn kho.
 - **Đồng thời:** Materials, PurchaseOrders, PurchaseOrderItems và GoodsReceipts dùng `ROWVERSION`; xung đột cập nhật trả HTTP 409 (`CONCURRENCY_CONFLICT`).
 - **Xóa mềm** nhà cung cấp/vật tư bị chặn khi còn PO đang hoạt động.
@@ -109,7 +113,7 @@ Luồng xử lý: `Controller → Service → Repository / UnitOfWork → EF Cor
 
 - **Xử lý lỗi tập trung:** `GlobalExceptionMiddleware` chuyển exception nghiệp vụ thành HTTP status (400, 401, 403, 404, 409) kèm `errorCode` ổn định; validation bằng FluentValidation.
 - **Logging:** Serilog, mỗi request có `X-Correlation-ID` và `UserId`; thay đổi trạng thái PO được ghi log.
-- **Database-first:** schema và seed nằm trong `database/init/` (không dùng EF Migrations), entity scaffold bằng EF Core Power Tools. 19 bảng, có `CHECK` constraint cho trạng thái, số lượng, tiền tệ.
+- **Database-first:** schema và seed nằm trong `database/init/` (không dùng EF Migrations), entity scaffold bằng EF Core Power Tools. 22 bảng, có `CHECK` constraint cho trạng thái, số lượng, tiền tệ.
 
 ```mermaid
 erDiagram
@@ -191,13 +195,23 @@ Token hết hạn sau 30 phút theo cấu hình mặc định; khi gặp `401` c
 
 Luồng đầy đủ, mỗi bước dùng đúng role:
 
-1. `buyer01` tạo báo giá, chuyển `Sent` → `QuoteReceived`.
+1. `buyer01` tạo báo giá, chuyển `Sent`, nhập giá phản hồi (nếu chưa có) rồi chuyển `QuoteReceived`.
 2. `purchase.mgr` duyệt báo giá và convert sang PO; `buyer01` submit; `purchase.mgr` duyệt; `buyer01` đặt hàng.
 3. `warehouse01` tạo phiếu nhận hàng (GRN), nhập QC, rồi cập nhật tồn kho.
 4. Kiểm tra `GET /api/materials/{id}` thấy tồn kho tăng và PO chuyển `FullyReceived`.
 
 > Báo giá có sẵn trong seed đã quá hạn (tự chuyển `Expired`), hãy **tạo báo giá mới**.
 
+
+## Kiểm thử tự động
+
+Cần .NET SDK 8 trở lên và Docker đang chạy:
+
+```bash
+dotnet test PurchaseManagement.sln
+```
+
+Test khởi động API thật và một SQL Server riêng trong container, nên không đụng tới database của Docker Compose. Chi tiết từng nhóm test ở [mục 11 của hướng dẫn kiểm thử](docs/TESTING_GUIDE.md#11-kiểm-thử-tự-động).
 
 ## Hướng phát triển
 

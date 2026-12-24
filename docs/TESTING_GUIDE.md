@@ -4,7 +4,7 @@ Tài liệu này giúp bạn chạy dự án và đi hết luồng **Quotation �
 
 Request body được lấy từ DTO và validator trong source; kết quả mong đợi được đối chiếu với logic của các Service. Các ID, mã chứng từ và ngày tháng trong ví dụ chỉ mang tính minh họa, hãy luôn dùng giá trị thật từ response của bước trước.
 
-**Mục lục:** [1. Chuẩn bị](#1-chuẩn-bị) · [2. Đăng nhập và dùng JWT](#2-đăng-nhập-swagger-và-dùng-jwt) · [3. Smoke test](#3-smoke-test) · [4. Kịch bản A: luồng đầy đủ](#4-kịch-bản-a-luồng-đầy-đủ) · [5. Kịch bản B: nhận hàng từng phần và QC lỗi](#5-kịch-bản-b-nhận-hàng-từng-phần-và-qc-không-đạt) · [6. Kiểm tra phân quyền](#6-kiểm-tra-phân-quyền) · [7. KPI nhà cung cấp](#7-tùy-chọn-kpi-nhà-cung-cấp) · [8. Xử lý sự cố](#8-xử-lý-sự-cố) · [9. Kiểm thử các sửa lỗi nghiệp vụ](#9-kiểm-thử-các-sửa-lỗi-nghiệp-vụ)
+**Mục lục:** [1. Chuẩn bị](#1-chuẩn-bị) · [2. Đăng nhập và dùng JWT](#2-đăng-nhập-swagger-và-dùng-jwt) · [3. Smoke test](#3-smoke-test) · [4. Kịch bản A: luồng đầy đủ](#4-kịch-bản-a-luồng-đầy-đủ) · [5. Kịch bản B: nhận hàng từng phần và QC lỗi](#5-kịch-bản-b-nhận-hàng-từng-phần-và-qc-không-đạt) · [6. Kiểm tra phân quyền](#6-kiểm-tra-phân-quyền) · [7. KPI nhà cung cấp](#7-tùy-chọn-kpi-nhà-cung-cấp) · [8. Xử lý sự cố](#8-xử-lý-sự-cố) · [9. Kiểm thử các sửa lỗi nghiệp vụ](#9-kiểm-thử-các-sửa-lỗi-nghiệp-vụ) · [10. Kiểm thử bản 1.1.0](#10-kiểm-thử-các-thay-đổi-của-bản-110) · [11. Kiểm thử tự động](#11-kiểm-thử-tự-động)
 
 ---
 
@@ -35,6 +35,11 @@ Sau khi các service khởi chạy hoàn tất, mở Swagger:
 
 **http://localhost:8080/swagger**
 
+### Nếu đã từng chạy phiên bản cũ
+
+- **Giữ dữ liệu:** chỉ cần chạy lại `docker compose up -d --build`. Xem `docker compose logs db-init`, dòng cuối phải là `=== DATABASE IS AT VERSION 1.1.0 ===`.
+- **Làm lại từ đầu:** chạy `docker compose down -v` rồi `docker compose up -d --build`. Lệnh này **xóa toàn bộ dữ liệu** đang có. Các con số trong hướng dẫn này đúng với database mới khởi tạo.
+
 ### Tài khoản demo
 
 Mật khẩu chung: `Admin@123456`
@@ -43,7 +48,7 @@ Mật khẩu chung: `Admin@123456`
 |---|---|---|
 | Buyer | `buyer01@erp.vn` | Tạo/gửi báo giá, tạo/submit PO, đặt hàng |
 | PurchaseManager | `purchase.mgr@erp.vn` | Duyệt báo giá, convert, duyệt/đóng PO, tính KPI |
-| Warehouse | `warehouse01@erp.vn` | Tạo GRN, QC, cập nhật tồn kho |
+| Warehouse | `warehouse01@erp.vn` | Tạo GRN, QC, cập nhật tồn kho, đảo phiếu |
 | Admin | `admin@erp.vn` | Kiểm tra phân quyền |
 | Viewer | `viewer@erp.vn` | Kiểm tra phân quyền |
 
@@ -89,6 +94,7 @@ Ngoài ra còn `buyer02@erp.vn` và `warehouse02@erp.vn`.
 
 **Về mã lỗi:**
 - `401`: chưa Authorize hoặc token hết hạn (mặc định 30 phút) → đăng nhập lại.
+- `429` khi login: quá 10 lần đăng nhập trong một phút → chờ một phút.
 - `403`: đã đăng nhập nhưng role không được phép thực hiện thao tác đó.
 - Lỗi nghiệp vụ và validation trả về JSON có `success: false`, `message` và `errorCode`; dùng `errorCode` để đối chiếu với các bảng bên dưới. Riêng `401` và `403` do cơ chế phân quyền của ASP.NET trả về thường không có body.
 
@@ -103,7 +109,7 @@ Với bất kỳ tài khoản nào đã đăng nhập, gọi thử:
 | `GET /api/suppliers` | `200`, danh sách nhà cung cấp (seed gồm 10 nhà cung cấp) |
 | `GET /api/materials` | `200`, danh sách vật tư có phân trang (seed gồm 20 vật tư) |
 | `GET /api/material-categories` | `200`, 5 nhóm vật tư |
-| `GET /api/purchase-orders` | `200`, danh sách PO (seed gồm 6 PO ở các trạng thái khác nhau) |
+| `GET /api/purchase-orders` | `200`, danh sách PO nằm trong `items`, kèm `totalCount` = 6 |
 
 Dữ liệu dùng cho các kịch bản bên dưới (từ seed):
 
@@ -152,7 +158,7 @@ flowchart LR
 
 **Mong đợi:** `201 Created`; `status` là `Draft`; `quotationNumber` theo dạng `RFQ-yyyy-MM-NNNNNN`. Ghi lại `id` của báo giá (gọi là `{quotationId}`).
 
-> Cần nhập `unitPrice` và `deliveryDays` ngay lúc tạo, vì bước convert sau này yêu cầu mọi dòng đều có đơn giá và số ngày giao lớn hơn 0.
+> Có thể để trống `unitPrice` và `deliveryDays` lúc tạo rồi nhập sau khi nhà cung cấp phản hồi (xem [10.2](#102-nhập-giá-nhà-cung-cấp-phản-hồi)). Phải có đủ hai giá trị này trước khi chuyển `QuoteReceived`.
 
 ### Bước 2. Gửi báo giá cho nhà cung cấp
 
@@ -265,7 +271,7 @@ Kiểm tra thêm:
 
 Thay `purchaseOrderId` bằng `{poId}`, `purchaseOrderItemId` bằng `{poItemId}`, và `receiptDate` bằng **ngày hôm nay** (định dạng `YYYY-MM-DD`, theo giờ UTC). Với PO tạo từ bước convert, ngày đặt hàng chính là hôm nay nên ngày nhận hàng cũng phải là hôm nay; nếu gặp `INVALID_GRN_RECEIPT_DATE`, hãy kiểm tra lại ngày theo UTC.
 
-**Mong đợi:** `201`, response dạng `{ "goodsReceiptId": 4 }`. Ghi lại giá trị này (gọi là `{grnId}`).
+**Mong đợi:** `201`, response dạng `{ "goodsReceiptId": 5 }`. Ghi lại giá trị này (gọi là `{grnId}`).
 
 Kiểm tra thêm:
 - `GET /api/goods-receipts/{grnId}` → `status` là `Pending`, `isOnTime` là `true`, mỗi dòng có `qcResult` là `null`. Ghi lại `items[0].id` (gọi là `{grnItemId}`).
@@ -281,7 +287,7 @@ Kiểm tra thêm:
 {
   "items": [
     {
-      "goodsReceiptItemId": 5,
+      "goodsReceiptItemId": 6,
       "sampleQty": 100,
       "passedQty": 100,
       "failedQty": 0,
@@ -297,7 +303,7 @@ Thay `goodsReceiptItemId` bằng `{grnItemId}`.
 
 > Ví dụ này kiểm 100% lô hàng (`sampleQty` = `receivedQty`) và không có hàng lỗi. Khi cập nhật tồn kho, hệ thống cộng `receivedQty - failedQty`.
 
-**Một số rule có thể thử với phiếu chưa QC:** `passedQty + failedQty` khác `sampleQty` → `400` `QC_SAMPLE_QTY_MISMATCH`; `failedQty` > 0 mà thiếu `failureReason` → `400` `QC_FAILURE_REASON_REQUIRED`; `result` ngoài `Pass`/`Fail`/`ConditionalPass` → `400` `QC_INVALID_RESULT`.
+**Một số rule có thể thử với phiếu chưa QC:** `passedQty + failedQty` khác `sampleQty` → `400` `QC_SAMPLE_QTY_MISMATCH`; `failedQty` > 0 mà thiếu `failureReason` → `400` `QC_FAILURE_REASON_REQUIRED`; `result` ngoài `Pass`/`Fail`/`ConditionalPass` → `400` `QC_INVALID_RESULT`; `result` là `Pass` nhưng `failedQty` > 0 → `400` `QC_RESULT_MISMATCH`.
 
 ### Bước 11. Cập nhật tồn kho
 
@@ -324,7 +330,7 @@ Gọi lại `PUT /api/goods-receipts/{grnId}/update-stock` lần nữa → `409`
 { "newStatus": "Closed" }
 ```
 
-**Mong đợi:** `200`; PO có `status` = `Closed`. Chỉ PO đã `FullyReceived` mới đóng được.
+**Mong đợi:** `200`; PO có `status` = `Closed`. PO `FullyReceived` đóng được ngay; PO `PartialReceived` cần thêm lý do (xem [10.4](#104-đóng-po-nhận-thiếu)).
 
 ---
 
@@ -362,7 +368,7 @@ Dùng `orderDate` là hôm nay và `expectedDeliveryDate` sau đó vài ngày (p
 {
   "items": [
     {
-      "goodsReceiptItemId": 7,
+      "goodsReceiptItemId": 8,
       "sampleQty": 40,
       "passedQty": 0,
       "failedQty": 40,
@@ -497,7 +503,7 @@ Mong đợi `409`, `errorCode` = `PO_HAS_ACTIVE_GOODS_RECEIPT`; trạng thái PO
 
 ### 9.5. Gửi đồng thời hai yêu cầu tạo GRN
 
-Rowversion được cấu hình cho `Materials`, `PurchaseOrders`, `PurchaseOrderItems` và `GoodsReceipts`. Tạo PO mới ở trạng thái `Ordered` với material `1`, quantity ít nhất `30`; ghi `{poId}` và `{poItemId}`. Đăng nhập Swagger bằng Warehouse và lấy JWT ở **Authorize**. Mở PowerShell ở máy chạy Docker, thay token và IDs trong script sau. Hai job phát request cùng lúc tới `POST /api/goods-receipts`:
+Rowversion được cấu hình cho `Quotations`, `Materials`, `PurchaseOrders`, `PurchaseOrderItems` và `GoodsReceipts`. Tạo PO mới ở trạng thái `Ordered` với material `1`, quantity ít nhất `30`; ghi `{poId}` và `{poItemId}`. Đăng nhập Swagger bằng Warehouse và lấy JWT ở **Authorize**. Mở PowerShell ở máy chạy Docker, thay token và IDs trong script sau. Hai job phát request cùng lúc tới `POST /api/goods-receipts`:
 
 ```powershell
 $apiUrl = "http://localhost:8080/api/goods-receipts"
@@ -538,4 +544,116 @@ $jobs | Wait-Job | Receive-Job
 $jobs | Remove-Job
 ```
 
-Mong đợi một request trả `201` và request bị xung đột trả `409`. Nếu PO rowversion bị dùng trước, `errorCode` là `CONCURRENCY_CONFLICT`; nếu hai request cùng sinh GRNNumber và SQL Server phát hiện unique trước, `errorCode` là `UNIQUE_CONSTRAINT_VIOLATION`. Cả hai trường hợp đều trả 409. Nếu cả hai trả `201`, hai lần chạy chưa đọc cùng rowversion; dùng PO thử mới và chạy lại.
+Mong đợi một request trả `201` và request bị xung đột trả `409` `CONCURRENCY_CONFLICT`. Nếu cả hai trả `201`, hai lần chạy chưa đọc cùng rowversion; dùng PO thử mới và chạy lại. Bộ test tự động ở [mục 11](#11-kiểm-thử-tự-động) kiểm tra tình huống này với 8 request.
+
+---
+
+## 10. Kiểm thử các thay đổi của bản 1.1.0
+
+Quy ước: "PO `Ordered`" là PO tạo như bước B1 rồi đưa qua `Submitted` → `Approved` → `Ordered` như bước B2. Ngày trong body luôn thay bằng ngày thật.
+
+### 10.1. Convert báo giá an toàn
+
+1. Làm bước 1–5 của Kịch bản A, rồi gọi convert lần hai với cùng `{quotationId}` → `400` `QUOTATION_NOT_APPROVED`. Hai request gửi cùng lúc thì một request nhận `409`; không bao giờ có hai PO.
+2. Tạo báo giá mới cho supplier `2`, đưa tới `Approved`. Hiện chưa có API đổi trạng thái nhà cung cấp, nên đổi trực tiếp trong database bằng PowerShell (nếu bạn đã đặt `MSSQL_SA_PASSWORD` riêng thì thay mật khẩu):
+
+```powershell
+docker exec purchasemanagement-sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'PurchaseManagement_Demo_2026!' -C -I -d PurchaseManagement -Q "UPDATE Suppliers SET Status = 'Blacklisted' WHERE Id = 2"
+```
+
+   Convert báo giá đó → `409` `SUPPLIER_BLACKLISTED`. Chạy lại lệnh với `'Active'` để trả dữ liệu về như cũ.
+3. Mở `GET /api/quotations?status=Expired` → các báo giá seed quá hạn (trừ báo giá `1` và `3` đã `Converted`) đã được chuyển sang `Expired`. `GET /api/quotations/2/history` ghi `Quá hạn hiệu lực`, `changedByUserId` là `null` vì hệ thống tự chuyển.
+
+### 10.2. Nhập giá nhà cung cấp phản hồi
+
+`buyer01`: tạo báo giá như Bước 1 nhưng bỏ `unitPrice` và `deliveryDays`, chuyển `Sent`.
+
+1. Chuyển `QuoteReceived` ngay → `400` `QUOTATION_ITEM_PRICE_MISSING`.
+2. `PUT /api/quotations/{quotationId}/prices` → `200`:
+
+```json
+{
+  "items": [
+    { "quotationItemId": 6, "unitPrice": 44000, "currency": "VND", "deliveryDays": 4 }
+  ]
+}
+```
+
+Lấy `quotationItemId` từ `items[0].id` của báo giá.
+
+3. Chuyển `QuoteReceived` → `200`. Gọi lại `/prices` → `409` `QUOTATION_PRICES_NOT_EDITABLE`.
+4. `GET /api/quotations/compare?materialId=1` → danh sách giá của vật tư `1`, giá thấp nhất có `isLowest` = `true`.
+
+### 10.3. Sửa PO Draft và chặn tự duyệt
+
+1. `buyer01` tạo PO như B1, rồi `PUT /api/purchase-orders/{poId}` với **toàn bộ** body mới (cùng dạng B1, đổi `quantity` thành 80) → `204`. `GET` lại: `totalAmount` = 3040000.
+2. Submit PO rồi gọi lại `PUT` → `409` `PO_NOT_EDITABLE`.
+3. `purchase.mgr` tạo một PO khác, `buyer01` submit, `purchase.mgr` duyệt → `403` `PO_SELF_APPROVAL_FORBIDDEN`. Dùng `admin@erp.vn` duyệt → `200`.
+
+### 10.4. Đóng PO nhận thiếu
+
+Làm bước B1–B3 (nhận 60/100), rồi dùng `purchase.mgr` gọi `PUT /api/purchase-orders/{poId}/status`:
+
+1. `{ "newStatus": "Closed" }` → `400` `INVALID_CLOSE_REASON`.
+2. `{ "newStatus": "Closed", "closeReason": "Nhà cung cấp ngừng giao phần còn lại" }` → `200`.
+3. `GET /api/purchase-orders/{poId}/history` → đủ các bước từ `Draft` tới `Closed`, mỗi dòng có người thực hiện, thời gian và lý do.
+
+Nếu PO còn phiếu `Pending`, `QCInProgress` hoặc `QCPassed`, bước 2 trả `409` `PO_HAS_ACTIVE_GOODS_RECEIPT`.
+
+### 10.5. QC theo từng dòng
+
+Tạo PO `Ordered` có hai dòng: material `3` số lượng 10 và material `4` số lượng 20. Ghi lại tồn kho của hai vật tư, rồi tạo GRN nhận đủ cả hai dòng.
+
+1. QC dòng 1 `Pass` (mẫu 10, đạt 10), dòng 2 `Fail` (mẫu 5, lỗi 5, có `failureReason`) → `204`, phiếu là `QCPassed`; `acceptedQty` lần lượt là 10 và 0.
+2. `update-stock` → material `3` tăng 10, material `4` không đổi, PO là `PartialReceived`, dòng 2 có `rejectedQty` = 20.
+3. Tạo GRN mới nhận bù 20 cho dòng 2 → `201`.
+
+### 10.6. Sổ kho và đảo phiếu nhập
+
+1. Nhập kho xong một phiếu (ví dụ B3), gọi `GET /api/materials/2/stock-transactions` → dòng mới nhất là `Receipt`, `quantity` 60, `balanceAfter` bằng `currentStock`, có `grnNumber`. Dòng `Opening` là số dư khi mở sổ.
+2. `warehouse01` gọi `PUT /api/goods-receipts/{grnId}/reverse` với `{ "reason": "Nhập nhầm phiếu giao hàng" }` → `204`.
+3. Kiểm tra: tồn kho về như cũ; sổ kho có thêm dòng `ReceiptReversal` với `quantity` -60 (dòng `Receipt` vẫn còn); phiếu là `Reversed`; PO về `Ordered`.
+4. Đảo lần nữa → `409` `GRN_INVALID_STATUS_FOR_REVERSAL`. Đảo phiếu của PO đã `Closed` → `409` `INVALID_PO_STATUS_FOR_REVERSAL`. Dùng `buyer01` → `403`.
+
+### 10.7. Dữ liệu nhập sai trả 400
+
+| Request | Mong đợi |
+|---|---|
+| Tạo PO với `"currency": "XYZ"` | `400` `VALIDATION_FAILED` |
+| Tạo PO với `quantity` = 0.001 | `400` `VALIDATION_FAILED` |
+| Tạo PO USD với `exchangeRate` = 0 | `400` `VALIDATION_FAILED` |
+| `admin` gọi `POST /api/auth/register` với mật khẩu rỗng | `400` `VALIDATION_FAILED` |
+| `admin` gọi `POST /api/auth/register` với `roleId` = 99 | `400` `USER_ROLE_NOT_FOUND` |
+| `GET /api/purchase-orders?page=0&pageSize=1000` | `200`, `page` = 1, `pageSize` = 100 |
+
+**Làm tròn tiền:** tạo PO `USD`, `exchangeRate` 25000, ba dòng vật tư khác nhau, mỗi dòng `quantity` 3.33 và `unitPrice` 1.115 → mỗi dòng 3.71, `totalAmount` = 11.13, `totalAmountVnd` = 278250.
+
+### 10.8. Giới hạn đăng nhập và log
+
+1. Gọi `POST /api/auth/login` sai mật khẩu 11 lần trong một phút → tối đa 10 lần đầu `401` (các lần đăng nhập thành công trong phút đó cũng được tính), sau đó `429` `TOO_MANY_LOGIN_ATTEMPTS`. Chờ một phút để đăng nhập lại.
+2. Chạy `docker compose logs api --tail 20` → dòng `responded 401` khớp status thật, và dòng `was rejected` đi kèm có cùng `CorrelationId`.
+
+---
+
+## 11. Kiểm thử tự động
+
+Cần .NET SDK 8 trở lên và Docker đang chạy. Không cần chạy `docker compose` trước; test tự tạo SQL Server riêng và xóa sau khi xong, không đụng tới dữ liệu của bạn.
+
+```bash
+dotnet test PurchaseManagement.sln
+```
+
+Lần đầu có thể lâu hơn vì phải tải image SQL Server. Chạy riêng một nhóm:
+
+```bash
+dotnet test PurchaseManagement.sln --filter "FullyQualifiedName~GoodsReceiptTests"
+```
+
+| Nhóm test | Nội dung |
+|---|---|
+| `PurchaseOrderTests` | Làm tròn tiền, validation, sửa Draft, tự duyệt, đóng thiếu, đánh số đồng thời và sau 999, phân trang, báo cáo |
+| `QuotationTests` | Convert đồng thời, báo giá hết hạn, nhà cung cấp bị chặn, nhập giá, so sánh giá |
+| `GoodsReceiptTests` | Nhận từng phần, nhận vượt, QC từng dòng, cập nhật kho đồng thời, đảo phiếu, sổ kho khớp tồn |
+| `SecurityAndValidationTests` | Phân quyền, đăng ký user, phân trang, giới hạn đăng nhập, chạy lại script nâng cấp |
+
+GitHub Actions chạy cùng bộ test này ở mỗi lần push lên `master` và mỗi pull request.

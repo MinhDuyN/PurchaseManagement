@@ -7,6 +7,13 @@ DB_SERVER="${DB_SERVER:-sqlserver}"
 DB_NAME="PurchaseManagement"
 SA_PASSWORD="${MSSQL_SA_PASSWORD:?MSSQL_SA_PASSWORD is required}"
 INIT_SQL="/init/PurchaseManagement_Docker_Init.sql"
+UPGRADE_SQL="/init/upgrade/1.1.0.sql"
+
+# Idempotent: brings a volume created by an older version up to date.
+run_upgrade() {
+    echo "Applying database upgrade (no-op when already up to date)..."
+    "$SQLCMD" -S "$DB_SERVER" -U sa -P "$SA_PASSWORD" -C -b -f 65001 -i "$UPGRADE_SQL"
+}
 
 echo "=== PurchaseManagement Database Init ==="
 
@@ -57,6 +64,7 @@ if [ "$DB_EXISTS" = "0" ]; then
         -P "$SA_PASSWORD" \
         -C \
         -b \
+        -f 65001 \
         -i "$INIT_SQL"
 
     echo "SQL initialization script finished."
@@ -87,7 +95,6 @@ for ((attempt = 1; attempt <= MAX_ATTEMPTS; attempt++)); do
                 SELECT 1
                 FROM dbo.DockerInitHistory
                 WHERE InitializationKey = N'InitialSchemaSeed'
-                    AND ScriptVersion = N'1.0.0'
             )
                 SELECT 1;
             ELSE
@@ -112,7 +119,8 @@ if [ "$MARKER_CHECK_OK" != "true" ]; then
 fi
 
 if [ "$MARKER" = "1" ]; then
-    echo "Initialization already completed. Skipping."
+    echo "Initialization already completed. Skipping seed."
+    run_upgrade
     exit 0
 else
     echo "ERROR: Database exists but initialization marker is missing."
@@ -140,7 +148,6 @@ MARKER=$("$SQLCMD" \
             SELECT 1
             FROM dbo.DockerInitHistory
             WHERE InitializationKey = N'InitialSchemaSeed'
-              AND ScriptVersion = N'1.0.0'
         )
             SELECT 1;
         ELSE

@@ -1,0 +1,2 @@
+# init.sh chạy trong container Linux: phải giữ LF kể cả khi clone trên Windows.
+*.sh text eol=lf

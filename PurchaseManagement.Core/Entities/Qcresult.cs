@@ -30,6 +30,10 @@ public partial class Qcresult
     [Column(TypeName = "decimal(12, 2)")]
     public decimal FailedQty { get; set; }
 
+    /// <summary>Lượng được phép nhập kho sau QC; bằng 0 khi dòng bị loại.</summary>
+    [Column(TypeName = "decimal(12, 2)")]
+    public decimal AcceptedQty { get; set; }
+
     [StringLength(500)]
     public string FailureReason { get; set; }
 

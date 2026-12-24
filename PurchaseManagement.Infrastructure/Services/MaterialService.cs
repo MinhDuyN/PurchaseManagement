@@ -1,6 +1,7 @@
 ﻿using PurchaseManagement.Core.Entities;
 using PurchaseManagement.Core.Interfaces.Services;
 using PurchaseManagement.Core.Interfaces;
+using PurchaseManagement.Shared.DTOs.Common;
 using PurchaseManagement.Shared.DTOs.Material;
 using PurchaseManagement.Shared.Exceptions;
 using System;
@@ -22,14 +23,7 @@ namespace PurchaseManagement.Infrastructure.Services
 
         public async Task<(IEnumerable<MaterialResponse> Items, int TotalCount)>GetAllAsync(MaterialFilterRequest request)
         {
-            if (request.Page < 1)
-                request.Page = 1;
-
-            if (request.PageSize < 1)
-                request.PageSize = 20;
-
-            if (request.PageSize > 100)
-                request.PageSize = 100;
+            request.Normalize();
 
             if (request.SortDirection != "asc" &&
                 request.SortDirection != "desc")
@@ -76,11 +70,8 @@ namespace PurchaseManagement.Infrastructure.Services
                     "MATERIAL_CATEGORY_NOT_FOUND");
             }
 
-            var code = await GenerateMaterialCodeAsync(category.Code);
-
             var material = new Material
             {
-                Code = code,
                 Name = request.Name,
                 CategoryId = request.CategoryId,
                 Unit = request.Unit,
@@ -94,8 +85,15 @@ namespace PurchaseManagement.Infrastructure.Services
                 CreatedDate = DateTime.UtcNow
             };
 
-            await _unitOfWork.Materials.AddAsync(material);
-            await _unitOfWork.SaveChangesAsync();
+            await _unitOfWork.ExecuteInTransactionAsync(async () =>
+            {
+                material.Code = await _unitOfWork.DocumentNumbers
+                    .NextAsync($"MAT-{category.Code}-", 3);
+
+                await _unitOfWork.Materials.AddAsync(material);
+
+                return await _unitOfWork.SaveChangesAsync();
+            });
 
             material.Category = category;
 
@@ -177,26 +175,36 @@ namespace PurchaseManagement.Infrastructure.Services
                 });
         }
 
-        private async Task<string> GenerateMaterialCodeAsync(string categoryCode)
+        public async Task<PagedResponse<StockTransactionResponse>> GetStockTransactionsAsync(
+            int id, PagedRequest request)
         {
-            var lastCode =
-                await _unitOfWork.Materials
-                    .GetLastCodeByCategoryAsync(categoryCode);
-
-            var nextSequence = 1;
-
-            if (!string.IsNullOrWhiteSpace(lastCode))
+            if (!await _unitOfWork.Materials.ExistsAsync(x => x.Id == id))
             {
-                var parts = lastCode.Split('-');
-
-                if (parts.Length == 3 &&
-                    int.TryParse(parts[2], out var currentSequence))
-                {
-                    nextSequence = currentSequence + 1;
-                }
+                throw new NotFoundException(
+                    "Material not found.",
+                    "MATERIAL_NOT_FOUND");
             }
 
-            return $"MAT-{categoryCode}-{nextSequence:D3}";
+            request.Normalize();
+
+            var (items, totalCount) = await _unitOfWork.StockTransactions
+                .GetByMaterialAsync(id, request.Page, request.PageSize);
+
+            return new PagedResponse<StockTransactionResponse>(
+                items.Select(x => new StockTransactionResponse
+                {
+                    Id = x.Id,
+                    TransactionType = x.TransactionType,
+                    Quantity = x.Quantity,
+                    BalanceAfter = x.BalanceAfter,
+                    GoodsReceiptId = x.GoodsReceiptItem?.GoodsReceiptId,
+                    GRNNumber = x.GoodsReceiptItem?.GoodsReceipt?.Grnnumber,
+                    CreatedByName = x.CreatedByUser?.FullName,
+                    CreatedDate = DateTime.SpecifyKind(x.CreatedDate, DateTimeKind.Utc),
+                    Notes = x.Notes
+                }),
+                totalCount,
+                request);
         }
 
         private static MaterialResponse MapToResponse(Material material)

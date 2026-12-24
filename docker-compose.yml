@@ -21,6 +21,7 @@ services:
       MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-PurchaseManagement_Demo_2026!}
     volumes:
       - ./database/init/PurchaseManagement_Docker_Init.sql:/init/PurchaseManagement_Docker_Init.sql:ro
+      - ./database/upgrade:/init/upgrade:ro
       - ./docker/database-init/init.sh:/scripts/init.sh:ro
     entrypoint: [ "/bin/bash", "/scripts/init.sh" ]
     restart: "no"

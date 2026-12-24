@@ -9,13 +9,13 @@ namespace PurchaseManagement.Core.Interfaces
 {
     public interface IGoodsReceiptRepository : IRepository<GoodsReceipt>
     {
-        Task<string?> GetLastGRNNumberAsync(string prefix);
-
-        Task<List<GoodsReceipt>> GetFilteredListAsync(
+        Task<(List<GoodsReceipt> Items, int TotalCount)> GetFilteredListAsync(
             int? purchaseOrderId,
             string? status,
             DateOnly? fromDate,
-            DateOnly? toDateExclusive);
+            DateOnly? toDateExclusive,
+            int page,
+            int pageSize);
 
         Task<GoodsReceipt?> GetWithDetailsByIdAsync(int id);
         Task<GoodsReceipt?> GetForQCUpdateByIdAsync(int id);

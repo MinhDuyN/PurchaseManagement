@@ -41,6 +41,9 @@ namespace PurchaseManagement.Core.Validators.GoodsReceipt
                 .WithErrorCode("GRN_ITEMS_REQUIRED");
 
             RuleForEach(x => x.Items)
+                .NotNull()
+                .WithMessage("Dòng vật tư không được null. / Item cannot be null.")
+                .WithErrorCode("GRN_ITEM_NULL")
                 .SetValidator(new CreateGoodsReceiptItemRequestValidator());
         }
     }

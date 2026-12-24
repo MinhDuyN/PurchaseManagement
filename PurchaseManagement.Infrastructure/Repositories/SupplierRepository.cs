@@ -29,7 +29,8 @@ public class SupplierRepository
                 (po.Status == "Draft" ||
                  po.Status == "Submitted" ||
                  po.Status == "Approved" ||
-                 po.Status == "Ordered"));
+                 po.Status == "Ordered" ||
+                 po.Status == "PartialReceived"));
     }
 
     public async Task<Supplier?> GetDetailByIdAsync(int id)
@@ -95,18 +96,6 @@ public class SupplierRepository
             .ToListAsync();
 
         return (items, totalCount);
-    }
-
-    public async Task<string?> GetLastSupplierCodeAsync(string prefix)
-    {
-        return await _context.Suppliers
-            .FromSqlInterpolated($@"
-            SELECT TOP 1 *
-            FROM Suppliers WITH (UPDLOCK, HOLDLOCK)
-            WHERE Code LIKE {prefix + "%"}
-            ORDER BY Code DESC")
-            .Select(x => x.Code)
-            .FirstOrDefaultAsync();
     }
 
     public async Task<IEnumerable<SupplierMaterial>> GetSupplierMaterialsAsync(int supplierId)

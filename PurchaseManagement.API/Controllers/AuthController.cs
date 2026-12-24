@@ -1,5 +1,6 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using PurchaseManagement.Core.Interfaces.Services;
 using PurchaseManagement.Shared.DTOs.Auth;
 using PurchaseManagement.Shared.Responses;
@@ -27,6 +28,7 @@ namespace PurchaseManagement.API.Controllers
         }
 
         [HttpPost("login")]
+        [EnableRateLimiting("login")]
         public async Task<IActionResult> Login(LoginRequest request)
         {
             var result = await _authService.LoginAsync(request);

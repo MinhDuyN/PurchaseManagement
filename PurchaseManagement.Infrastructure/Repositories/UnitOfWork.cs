@@ -22,6 +22,12 @@ public class UnitOfWork : IUnitOfWork
     public IQuotationRepository Quotations { get; }
     public IGoodsReceiptRepository GoodsReceipts { get; }
 
+    public IDocumentNumberRepository DocumentNumbers { get; }
+
+    public IStatusHistoryRepository StatusHistories { get; }
+
+    public IStockTransactionRepository StockTransactions { get; }
+
     public UnitOfWork(PurchaseManagementDBContext context)
     {
         _context = context;
@@ -39,6 +45,9 @@ public class UnitOfWork : IUnitOfWork
         Quotations = new QuotationRepository(context);
 
         GoodsReceipts = new GoodsReceiptRepository(context);
+        DocumentNumbers = new DocumentNumberRepository(context);
+        StatusHistories = new StatusHistoryRepository(context);
+        StockTransactions = new StockTransactionRepository(context);
     }
 
 
@@ -73,5 +82,22 @@ public class UnitOfWork : IUnitOfWork
         }
     }
 
+    public async Task<T> ExecuteInTransactionAsync<T>(Func<Task<T>> action)
+    {
+        await BeginTransactionAsync();
 
+        try
+        {
+            var result = await action();
+
+            await CommitTransactionAsync();
+
+            return result;
+        }
+        catch
+        {
+            await RollbackTransactionAsync();
+            throw;
+        }
+    }
 }

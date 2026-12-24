@@ -81,6 +81,28 @@ namespace PurchaseManagement.API.Controllers
             return NoContent();
         }
 
+        // PUT: api/goods-receipts/{id}/reverse
+        [HttpPut("{id:int}/reverse")]
+        [Authorize(Roles = "Warehouse")]
+        public async Task<IActionResult> Reverse(
+            int id,
+            [FromBody] ReverseGoodsReceiptRequest request)
+        {
+            await _goodsReceiptService.ReverseAsync(id, request);
+
+            return NoContent();
+        }
+
+        // GET: api/goods-receipts/{id}/history
+        [HttpGet("{id:int}/history")]
+        [Authorize(Roles = "Admin,PurchaseManager,Buyer,Warehouse,Viewer")]
+        public async Task<IActionResult> GetHistory(int id)
+        {
+            var result = await _goodsReceiptService.GetHistoryAsync(id);
+
+            return Ok(result);
+        }
+
         // PUT: api/goods-receipts/{id}/update-stock
         [HttpPut("{id:int}/update-stock")]
         [Authorize(Roles = "Warehouse")]

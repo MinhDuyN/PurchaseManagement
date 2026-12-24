@@ -47,6 +47,32 @@ namespace PurchaseManagement.Core.Validators.Quotation
                 .MaximumLength(300)
                 .WithMessage("Ghi chú không được vượt quá 300 ký tự. / Notes must not exceed 300 characters.")
                 .WithErrorCode("QUOTATION_ITEM_NOTES_TOO_LONG");
+
+            RuleFor(x => x.RequestedQty)
+                .PrecisionScale(12, 2, true)
+                .WithMessage("Số lượng chỉ được có tối đa 2 chữ số thập phân. / Quantity allows at most 2 decimal places.")
+                .WithErrorCode("QUOTATION_ITEM_QTY_SCALE_INVALID");
+
+            RuleFor(x => x.UnitPrice)
+                .PrecisionScale(18, 4, true)
+                .WithMessage("Đơn giá chỉ được có tối đa 4 chữ số thập phân. / Unit price allows at most 4 decimal places.")
+                .WithErrorCode("QUOTATION_ITEM_PRICE_SCALE_INVALID");
+
+            // Cùng giới hạn với PO để báo giá luôn convert được.
+            RuleFor(x => x.RequestedQty)
+                .LessThanOrEqualTo(999999)
+                .WithMessage("Số lượng không được vượt quá 999999. / Quantity must not exceed 999999.")
+                .WithErrorCode("QUOTATION_ITEM_QTY_TOO_LARGE");
+
+            RuleFor(x => x.UnitPrice)
+                .LessThanOrEqualTo(999999999999m)
+                .WithMessage("Đơn giá quá lớn. / Unit price is too large.")
+                .WithErrorCode("QUOTATION_ITEM_UNIT_PRICE_TOO_LARGE");
+
+            RuleFor(x => x.DeliveryDays)
+                .LessThanOrEqualTo(3650)
+                .WithMessage("Số ngày giao hàng không được vượt quá 3650. / Delivery days must not exceed 3650.")
+                .WithErrorCode("QUOTATION_ITEM_DELIVERY_DAYS_TOO_LARGE");
         }
     }
 }

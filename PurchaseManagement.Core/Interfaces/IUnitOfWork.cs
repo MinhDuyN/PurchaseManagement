@@ -15,6 +15,12 @@ public interface IUnitOfWork
     IQuotationRepository Quotations { get; }
     IGoodsReceiptRepository GoodsReceipts { get; }
 
+    IDocumentNumberRepository DocumentNumbers { get; }
+
+    IStatusHistoryRepository StatusHistories { get; }
+
+    IStockTransactionRepository StockTransactions { get; }
+
     Task<int> SaveChangesAsync();
 
     Task BeginTransactionAsync();
@@ -22,6 +28,9 @@ public interface IUnitOfWork
     Task CommitTransactionAsync();
 
     Task RollbackTransactionAsync();
+
+    /// <summary>Chạy action trong transaction; có exception thì rollback toàn bộ.</summary>
+    Task<T> ExecuteInTransactionAsync<T>(Func<Task<T>> action);
 
 
 }

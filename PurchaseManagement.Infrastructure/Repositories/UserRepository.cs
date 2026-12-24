@@ -23,5 +23,10 @@ namespace PurchaseManagement.Infrastructure.Repositories
                 .Include(u => u.Role)
                 .FirstOrDefaultAsync(u => u.Email == email);
         }
+
+        public Task<bool> RoleExistsAsync(int roleId)
+        {
+            return _context.Roles.AnyAsync(r => r.Id == roleId);
+        }
     }
 }

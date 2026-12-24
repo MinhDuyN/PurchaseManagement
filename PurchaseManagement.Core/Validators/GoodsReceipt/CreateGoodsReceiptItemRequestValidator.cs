@@ -26,6 +26,11 @@ namespace PurchaseManagement.Core.Validators.GoodsReceipt
                 .MaximumLength(300)
                 .WithMessage("Ghi chú không được vượt quá 300 ký tự. / Notes must not exceed 300 characters.")
                 .WithErrorCode("GRN_ITEM_NOTES_TOO_LONG");
+
+            RuleFor(x => x.ReceivedQty)
+                .PrecisionScale(12, 2, true)
+                .WithMessage("Số lượng chỉ được có tối đa 2 chữ số thập phân. / Quantity allows at most 2 decimal places.")
+                .WithErrorCode("GRN_ITEM_QTY_SCALE_INVALID");
         }
     }
 }

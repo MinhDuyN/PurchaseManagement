@@ -4,12 +4,15 @@ namespace PurchaseManagement.Core.Interfaces
 {
     public interface IQuotationRepository : IRepository<Quotation>
     {
-        Task<string?> GetLastQuotationNumberAsync(string prefix);
-        Task<List<Quotation>> GetFilteredWithDetailsAsync(
+        Task ExpireOverdueAsync(DateOnly today);
+
+        Task<(List<Quotation> Items, int TotalCount)> GetFilteredWithDetailsAsync(
             string? status,
             int? supplierId,
             DateTime? fromDate,
-            DateTime? toDateExclusive);
+            DateTime? toDateExclusive,
+            int page,
+            int pageSize);
 
         Task<Quotation?> GetWithDetailsByIdAsync(int id);
 

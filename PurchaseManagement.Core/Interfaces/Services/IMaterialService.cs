@@ -1,4 +1,5 @@
-﻿using PurchaseManagement.Shared.DTOs.Material;
+﻿using PurchaseManagement.Shared.DTOs.Common;
+using PurchaseManagement.Shared.DTOs.Material;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -18,6 +19,7 @@ namespace PurchaseManagement.Core.Interfaces.Services
         Task UpdateAsync(int id, UpdateMaterialRequest request);
 
         Task DeleteAsync(int id);
+        Task<PagedResponse<StockTransactionResponse>> GetStockTransactionsAsync(int id, PagedRequest request);
 
         Task<IEnumerable<MaterialCategoryResponse>> GetCategoriesAsync();
     }

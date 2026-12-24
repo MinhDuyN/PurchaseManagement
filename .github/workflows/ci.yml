@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - run: dotnet build PurchaseManagement.sln --configuration Release
+
+      # Test tự khởi động SQL Server bằng Testcontainers.
+      - run: dotnet test PurchaseManagement.sln --configuration Release --no-build
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: docker compose up -d --build
+
+      - name: Wait for Swagger
+        run: |
+          curl --fail --silent --show-error --output /dev/null \
+            --retry 30 --retry-delay 2 --retry-all-errors \
+            http://localhost:8080/swagger/v1/swagger.json
+
+      - if: failure()
+        run: docker compose logs

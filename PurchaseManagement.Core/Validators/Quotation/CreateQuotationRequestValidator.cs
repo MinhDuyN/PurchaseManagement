@@ -28,6 +28,9 @@ namespace PurchaseManagement.Core.Validators.Quotation
                 .WithErrorCode("QUOTATION_ITEMS_REQUIRED");
 
             RuleForEach(x => x.Items)
+                .NotNull()
+                .WithMessage("Dòng vật tư không được null. / Item cannot be null.")
+                .WithErrorCode("QUOTATION_ITEM_NULL")
                 .SetValidator(new CreateQuotationItemRequestValidator());
 
             RuleFor(x => x.Notes)

@@ -1,6 +1,7 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using PurchaseManagement.Core.Interfaces.Services;
+using PurchaseManagement.Shared.DTOs.Common;
 using PurchaseManagement.Shared.DTOs.Material;
 
 namespace PurchaseManagement.API.Controllers
@@ -38,6 +39,17 @@ namespace PurchaseManagement.API.Controllers
         public async Task<IActionResult> GetById(int id)
         {
             var result = await _materialService.GetByIdAsync(id);
+
+            return Ok(result);
+        }
+
+        // GET: api/materials/{id}/stock-transactions
+        [HttpGet("{id:int}/stock-transactions")]
+        public async Task<IActionResult> GetStockTransactions(
+            int id,
+            [FromQuery] PagedRequest request)
+        {
+            var result = await _materialService.GetStockTransactionsAsync(id, request);
 
             return Ok(result);
         }

@@ -1,4 +1,5 @@
-﻿using PurchaseManagement.Shared.DTOs.GoodsReceipt;
+﻿using PurchaseManagement.Shared.DTOs.Common;
+using PurchaseManagement.Shared.DTOs.GoodsReceipt;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -11,7 +12,7 @@ namespace PurchaseManagement.Core.Interfaces.Services
     {
         Task<int> CreateAsync(CreateGoodsReceiptRequest request);
 
-        Task<List<GoodsReceiptListResponse>> GetAllAsync(GoodsReceiptFilterRequest request);
+        Task<PagedResponse<GoodsReceiptListResponse>> GetAllAsync(GoodsReceiptFilterRequest request);
 
         Task<GoodsReceiptDetailResponse> GetByIdAsync(int id);
 
@@ -20,5 +21,7 @@ namespace PurchaseManagement.Core.Interfaces.Services
         Task SubmitQCAsync(int id, SubmitGoodsReceiptQCRequest request);
 
         Task UpdateStockAsync(int id);
+        Task ReverseAsync(int id, ReverseGoodsReceiptRequest request);
+        Task<List<StatusHistoryResponse>> GetHistoryAsync(int id);
     }
 }

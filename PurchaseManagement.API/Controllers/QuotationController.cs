@@ -56,6 +56,40 @@ namespace PurchaseManagement.API.Controllers
             return Ok(result);
         }
 
+        // PUT: api/quotations/{id}/prices
+        [HttpPut("{id:int}/prices")]
+        [Authorize(Policy = "RequireBuyerOrAbove")]
+        public async Task<IActionResult> UpdatePrices(
+            int id,
+            [FromBody] UpdateQuotationPricesRequest request)
+        {
+            var result = await _quotationService.UpdatePricesAsync(id, request);
+
+            return Ok(result);
+        }
+
+        [HttpGet("{id:int}/history")]
+        [Authorize(Policy = "RequireBuyerOrAbove")]
+        public async Task<IActionResult> GetHistory(int id)
+        {
+            var result = await _quotationService.GetHistoryAsync(id);
+
+            return Ok(result);
+        }
+
+        // GET: api/quotations/compare?materialId=1&from=2026-01-01&to=2026-12-31
+        [HttpGet("compare")]
+        [Authorize(Policy = "RequireBuyerOrAbove")]
+        public async Task<IActionResult> Compare(
+            [FromQuery] int materialId,
+            [FromQuery] DateTime? from,
+            [FromQuery] DateTime? to)
+        {
+            var result = await _quotationService.CompareAsync(materialId, from, to);
+
+            return Ok(result);
+        }
+
         [HttpPost("{id:int}/convert-to-purchase-order")]
         [Authorize(Policy = "RequireBuyerOrAbove")]
         public async Task<IActionResult> ConvertToPurchaseOrder(int id)

@@ -41,13 +41,26 @@ public class GlobalExceptionMiddleware
                 throw;
             }
 
-            _logger.LogError(
-                ex,
-                "Unhandled exception while processing {Method} {Path}",
-                context.Request.Method,
-                context.Request.Path);
-
             await HandleExceptionAsync(context, ex);
+
+            // Lỗi nghiệp vụ (4xx) là kết quả bình thường, chỉ 5xx mới là sự cố.
+            if (context.Response.StatusCode >= 500)
+            {
+                _logger.LogError(
+                    ex,
+                    "Unhandled exception while processing {Method} {Path}",
+                    context.Request.Method,
+                    context.Request.Path);
+            }
+            else
+            {
+                _logger.LogWarning(
+                    "Request {Method} {Path} was rejected: {ExceptionType} - {Reason}",
+                    context.Request.Method,
+                    context.Request.Path,
+                    ex.GetType().Name,
+                    ex.Message);
+            }
         }
     }
 
@@ -184,6 +197,17 @@ public class GlobalExceptionMiddleware
                     response = ApiResponse<object>.FailureResponse(
                         unauthorizedException.Message,
                         errorCode: unauthorizedException.ErrorCode);
+
+                    break;
+                }
+
+            case UnauthorizedAccessException:
+                {
+                    statusCode = HttpStatusCode.Unauthorized;
+
+                    response = ApiResponse<object>.FailureResponse(
+                        "Current user is not available.",
+                        errorCode: "UNAUTHORIZED");
 
                     break;
                 }

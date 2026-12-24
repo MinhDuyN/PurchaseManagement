@@ -12,28 +12,18 @@ namespace PurchaseManagement.Infrastructure.Repositories;
 
 public class GoodsReceiptRepository: Repository<GoodsReceipt>,IGoodsReceiptRepository
 {
-    private readonly PurchaseManagementDBContext _context;
-
     public GoodsReceiptRepository(PurchaseManagementDBContext context)
         : base(context)
     {
-        _context = context;
     }
 
-    public async Task<string?> GetLastGRNNumberAsync(string prefix)
-    {
-        return await _context.GoodsReceipts
-            .Where(gr => gr.Grnnumber.StartsWith(prefix))
-            .OrderByDescending(gr => gr.Grnnumber)
-            .Select(gr => gr.Grnnumber)
-            .FirstOrDefaultAsync();
-    }
-
-    public async Task<List<GoodsReceipt>> GetFilteredListAsync(
+    public async Task<(List<GoodsReceipt> Items, int TotalCount)> GetFilteredListAsync(
         int? purchaseOrderId,
         string? status,
         DateOnly? fromDate,
-        DateOnly? toDateExclusive)
+        DateOnly? toDateExclusive,
+        int page,
+        int pageSize)
     {
         IQueryable<GoodsReceipt> query = _context.GoodsReceipts
             .AsNoTracking()
@@ -64,10 +54,16 @@ public class GoodsReceiptRepository: Repository<GoodsReceipt>,IGoodsReceiptRepos
                 gr => gr.ReceiptDate < toDateExclusive.Value);
         }
 
-        return await query
+        var totalCount = await query.CountAsync();
+
+        var items = await query
             .OrderByDescending(gr => gr.ReceiptDate)
             .ThenByDescending(gr => gr.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
             .ToListAsync();
+
+        return (items, totalCount);
     }
 
     public async Task<GoodsReceipt?> GetWithDetailsByIdAsync(int id)
@@ -129,6 +125,7 @@ public class GoodsReceiptRepository: Repository<GoodsReceipt>,IGoodsReceiptRepos
     public async Task<decimal> GetOutstandingReceivedQtyAsync(
     int purchaseOrderItemId)
     {
+        // Chưa QC thì giữ chỗ cả lượng nhận; đã QC thì chỉ giữ lượng được nhập kho.
         return await _context.GoodsReceiptItems
             .Where(item =>
                 item.PurchaseOrderItemId == purchaseOrderItemId &&
@@ -137,6 +134,8 @@ public class GoodsReceiptRepository: Repository<GoodsReceipt>,IGoodsReceiptRepos
                     item.GoodsReceipt.Status == "QCInProgress" ||
                     item.GoodsReceipt.Status == "QCPassed"
                 ))
-            .SumAsync(item => (decimal?)item.ReceivedQty) ?? 0m;
+            .SumAsync(item => item.GoodsReceipt.Status == "QCPassed"
+                ? (decimal?)item.Qcresult.AcceptedQty
+                : item.ReceivedQty) ?? 0m;
     }
 }

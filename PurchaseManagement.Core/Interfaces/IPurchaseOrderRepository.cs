@@ -4,19 +4,17 @@ namespace PurchaseManagement.Core.Interfaces;
 
 public interface IPurchaseOrderRepository : IRepository<PurchaseOrder>
 {
-    Task<string?> GetLastPONumberAsync(string prefix);
+    Task<(List<PurchaseOrderListResponse> Items, int TotalCount)> GetFilteredListAsync(
+        List<string>? statuses,
+        int? supplierId,
+        DateOnly? fromDate,
+        DateOnly? toDateExclusive,
+        int page,
+        int pageSize);
 
-    //Task<List<PurchaseOrder>> GetFilteredWithDetailsAsync(
-    //    List<string>? statuses,
-    //    int? supplierId,
-    //    DateOnly? fromDate,
-    //    DateOnly? toDateExclusive);
+    Task<List<PurchaseOrderListResponse>> GetPendingApprovalAsync();
 
-    Task<List<PurchaseOrderListResponse>> GetFilteredListAsync(
-    List<string>? statuses,
-    int? supplierId,
-    DateOnly? fromDate,
-    DateOnly? toDateExclusive);
+    void ReplaceItems(PurchaseOrder purchaseOrder, IEnumerable<PurchaseOrderItem> items);
 
     Task<PurchaseOrder?> GetWithDetailsByIdAsync(int id);
 

@@ -13,6 +13,4 @@ public interface IMaterialRepository: IRepository<Material>
     Task<IEnumerable<MaterialCategory>> GetCategoriesAsync();
 
     Task<bool> HasActivePurchaseOrderItemsAsync(int materialId);
-
-    Task<string?> GetLastCodeByCategoryAsync(string categoryCode);
 }

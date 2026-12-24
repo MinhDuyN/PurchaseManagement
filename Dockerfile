@@ -9,8 +9,8 @@ WORKDIR /src
 # Copy source code and project files
 COPY . .
 
-# Restore solution dependencies
-RUN dotnet restore "PurchaseManagement.sln"
+# Restore API dependencies
+RUN dotnet restore "PurchaseManagement.API/PurchaseManagement.API.csproj"
 
 # Publish API
 RUN dotnet publish "PurchaseManagement.API/PurchaseManagement.API.csproj" \

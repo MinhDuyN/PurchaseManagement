@@ -40,6 +40,16 @@ namespace PurchaseManagement.Core.Validators.Material
                 .GreaterThanOrEqualTo(0)
                 .WithMessage("Số lượng tồn kho tối thiểu không được âm. / Minimum stock quantity cannot be negative.")
                 .WithErrorCode("MATERIAL_MIN_STOCK_INVALID");
+
+            RuleFor(x => x.MinStockQty)
+                .PrecisionScale(12, 2, true)
+                .WithMessage("Tồn tối thiểu chỉ được có tối đa 10 chữ số phần nguyên và 2 chữ số thập phân. / Minimum stock allows at most 10 integer digits and 2 decimal places.")
+                .WithErrorCode("MATERIAL_MIN_STOCK_SCALE_INVALID");
+
+            RuleFor(x => x.Description)
+                .MaximumLength(500)
+                .WithMessage("Mô tả không được vượt quá 500 ký tự. / Description must not exceed 500 characters.")
+                .WithErrorCode("MATERIAL_DESCRIPTION_TOO_LONG");
         }
     }
 }

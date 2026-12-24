@@ -14,6 +14,8 @@ public partial class PurchaseManagementDBContext : DbContext
     {
     }
 
+    public virtual DbSet<DocumentStatusHistory> DocumentStatusHistories { get; set; }
+
     public virtual DbSet<GoodsReceipt> GoodsReceipts { get; set; }
 
     public virtual DbSet<GoodsReceiptItem> GoodsReceiptItems { get; set; }
@@ -41,6 +43,8 @@ public partial class PurchaseManagementDBContext : DbContext
     public virtual DbSet<RefreshToken> RefreshTokens { get; set; }
 
     public virtual DbSet<Role> Roles { get; set; }
+
+    public virtual DbSet<StockTransaction> StockTransactions { get; set; }
 
     public virtual DbSet<Supplier> Suppliers { get; set; }
 
@@ -216,6 +220,8 @@ public partial class PurchaseManagementDBContext : DbContext
         modelBuilder.Entity<Quotation>(entity =>
         {
             entity.HasKey(e => e.Id).HasName("PK__Quotatio__3214EC074F7CD00D");
+
+            entity.Property(e => e.RowVersion).IsRowVersion();
 
             entity.Property(e => e.CreatedDate).HasDefaultValueSql("(getutcdate())");
             entity.Property(e => e.Status).HasDefaultValue("Draft");

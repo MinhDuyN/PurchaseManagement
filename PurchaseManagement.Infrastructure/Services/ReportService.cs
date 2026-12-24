@@ -42,8 +42,10 @@ public class ReportService : IReportService
 
         var totalOrders = await query.CountAsync();
 
-        var totalAmount = await query.SumAsync(
-            po => (decimal?)po.TotalAmountVnd) ?? 0m;
+        // Đếm đơn thì tính mọi trạng thái, nhưng giá trị mua không gồm Draft và Cancelled.
+        var totalAmount = await query
+            .Where(po => SpendingStatuses.Contains(po.Status))
+            .SumAsync(po => (decimal?)po.TotalAmountVnd) ?? 0m;
 
         var ordersByStatus = await query
             .GroupBy(po => po.Status)
