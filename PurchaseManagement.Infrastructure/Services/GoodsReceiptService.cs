@@ -301,7 +301,16 @@ namespace PurchaseManagement.Infrastructure.Services
                     "GRN_INVALID_STATUS_FOR_QC");
             }
 
-            // 6. Validate duplicate GoodsReceiptItem IDs
+            // 6. Validate Purchase Order status
+            if (goodsReceipt.PurchaseOrder.Status != "Ordered" &&
+                goodsReceipt.PurchaseOrder.Status != "PartialReceived")
+            {
+                throw new ConflictException(
+                    "Purchase Order must be Ordered or PartialReceived before submitting QC results.",
+                    "INVALID_PO_STATUS_FOR_QC");
+            }
+
+            // 7. Validate duplicate GoodsReceiptItem IDs
             var duplicateItemIds = request.Items
                 .GroupBy(x => x.GoodsReceiptItemId)
                 .Where(g => g.Count() > 1)
@@ -315,7 +324,7 @@ namespace PurchaseManagement.Infrastructure.Services
                     "QC_DUPLICATE_ITEM");
             }
 
-            // 7. Validate request contains all GRN items
+            // 8. Validate request contains all GRN items
             var grnItemIds = goodsReceipt.GoodsReceiptItems
                 .Select(x => x.Id)
                 .OrderBy(x => x)
@@ -333,7 +342,7 @@ namespace PurchaseManagement.Infrastructure.Services
                     "QC_ITEMS_MISMATCH");
             }
 
-            // 8. Validate each QC item
+            // 9. Validate each QC item
             foreach (var requestItem in request.Items)
             {
                 var grnItem = goodsReceipt.GoodsReceiptItems
@@ -397,7 +406,7 @@ namespace PurchaseManagement.Infrastructure.Services
                 }
             }
 
-            // 9. Determine overall QC result
+            // 10. Determine overall QC result
             var hasFail = request.Items
                 .Any(x => x.Result == "Fail");
 
@@ -418,7 +427,7 @@ namespace PurchaseManagement.Infrastructure.Services
                 (!hasConditionalPass ||
                  request.AcceptConditionalPass == true);
 
-            // 10. Save QC results in transaction
+            // 11. Save QC results in transaction
             await _unitOfWork.BeginTransactionAsync();
 
             try
@@ -513,7 +522,16 @@ namespace PurchaseManagement.Infrastructure.Services
                     "GRN_INVALID_STATUS_FOR_STOCK_UPDATE");
             }
 
-            // 6. Validate QC results
+            // 6. Validate Purchase Order status
+            if (goodsReceipt.PurchaseOrder.Status != "Ordered" &&
+                goodsReceipt.PurchaseOrder.Status != "PartialReceived")
+            {
+                throw new ConflictException(
+                    "Purchase Order must be Ordered or PartialReceived before updating stock.",
+                    "INVALID_PO_STATUS_FOR_STOCK_UPDATE");
+            }
+
+            // 7. Validate QC results
             if (goodsReceipt.GoodsReceiptItems == null ||
                 !goodsReceipt.GoodsReceiptItems.Any())
             {
@@ -555,7 +573,7 @@ namespace PurchaseManagement.Infrastructure.Services
                 }
             }
 
-            // 7. Update stock and PO received quantity
+            // 8. Update stock and PO received quantity
             await _unitOfWork.BeginTransactionAsync();
 
             try
@@ -581,10 +599,10 @@ namespace PurchaseManagement.Infrastructure.Services
                     item.PurchaseOrderItem.ReceivedQty += acceptedQty;
                 }
 
-                // 8. Update GRN status
+                // 9. Update GRN status
                 goodsReceipt.Status = "StockUpdated";
 
-                // 9. Update PO status
+                // 10. Update PO status
                 var totalReceivedQty = goodsReceipt.PurchaseOrder
                     .PurchaseOrderItems
                     .Sum(item => item.ReceivedQty);
