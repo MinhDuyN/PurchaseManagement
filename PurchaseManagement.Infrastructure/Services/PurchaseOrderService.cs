@@ -62,6 +62,14 @@ namespace PurchaseManagement.Infrastructure.Services
                     "SUPPLIER_NOT_FOUND");
             }
 
+            // 1. Prevent creating a Purchase Order for a blacklisted supplier
+            if (supplier.Status == "Blacklisted")
+            {
+                throw new ConflictException(
+                    "Supplier is blacklisted.",
+                    "SUPPLIER_BLACKLISTED");
+            }
+
             foreach (var item in request.Items)
             {
                 var material = await _unitOfWork.Materials.GetByIdAsync(
