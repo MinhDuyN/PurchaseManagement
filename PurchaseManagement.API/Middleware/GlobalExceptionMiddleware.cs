@@ -2,6 +2,7 @@
 using System.Text.Json;
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.SqlClient;
 using PurchaseManagement.Shared.Exceptions;
 using PurchaseManagement.Shared.Responses;
 
@@ -48,6 +49,23 @@ public class GlobalExceptionMiddleware
 
             await HandleExceptionAsync(context, ex);
         }
+    }
+
+    private static bool IsUniqueConstraintViolation(Exception exception)
+    {
+        for (Exception? current = exception;
+            current != null;
+            current = current.InnerException)
+        {
+            if (current is SqlException sqlException &&
+                (sqlException.Number == 2601 ||
+                 sqlException.Number == 2627))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static async Task HandleExceptionAsync(
@@ -108,6 +126,20 @@ public class GlobalExceptionMiddleware
                     response = ApiResponse<object>.FailureResponse(
                         "The record was changed by another request. Please reload and try again.",
                         errorCode: "CONCURRENCY_CONFLICT");
+
+                    break;
+                }
+
+            case DbUpdateException dbUpdateException
+                when IsUniqueConstraintViolation(dbUpdateException):
+            case SqlException sqlException
+                when IsUniqueConstraintViolation(sqlException):
+                {
+                    statusCode = HttpStatusCode.Conflict;
+
+                    response = ApiResponse<object>.FailureResponse(
+                        "A record with the same unique value already exists.",
+                        errorCode: "UNIQUE_CONSTRAINT_VIOLATION");
 
                     break;
                 }

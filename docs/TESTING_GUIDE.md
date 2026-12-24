@@ -538,4 +538,4 @@ $jobs | Wait-Job | Receive-Job
 $jobs | Remove-Job
 ```
 
-Mong đợi một request trả `201` và request bị xung đột trả `409` với `errorCode` = `CONCURRENCY_CONFLICT`. Nếu cả hai trả `201`, hai lần chạy chưa đọc cùng rowversion; dùng PO thử mới và chạy lại. Nếu gặp lỗi khác `CONCURRENCY_CONFLICT`, ghi lại nguyên response vì có thể lệnh chưa chạm đúng xung đột rowversion.
+Mong đợi một request trả `201` và request bị xung đột trả `409`. Nếu PO rowversion bị dùng trước, `errorCode` là `CONCURRENCY_CONFLICT`; nếu hai request cùng sinh GRNNumber và SQL Server phát hiện unique trước, `errorCode` là `UNIQUE_CONSTRAINT_VIOLATION`. Cả hai trường hợp đều trả 409. Nếu cả hai trả `201`, hai lần chạy chưa đọc cùng rowversion; dùng PO thử mới và chạy lại.
