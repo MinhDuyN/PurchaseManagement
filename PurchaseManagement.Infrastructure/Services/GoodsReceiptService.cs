@@ -545,6 +545,14 @@ namespace PurchaseManagement.Infrastructure.Services
                         "PassedQty cannot be negative.",
                         "QC_INVALID_PASSED_QTY");
                 }
+
+                if (item.Qcresult.FailedQty < 0 ||
+                    item.Qcresult.FailedQty > item.ReceivedQty)
+                {
+                    throw new BusinessRuleException(
+                        "FailedQty must be between zero and ReceivedQty.",
+                        "QC_INVALID_FAILED_QTY");
+                }
             }
 
             // 7. Update stock and PO received quantity
@@ -554,9 +562,10 @@ namespace PurchaseManagement.Infrastructure.Services
             {
                 foreach (var item in goodsReceipt.GoodsReceiptItems)
                 {
-                    var passedQty = item.Qcresult.PassedQty;
+                    var acceptedQty =
+                        item.ReceivedQty - item.Qcresult.FailedQty;
 
-                    var newStock = item.Material.CurrentStock + passedQty;
+                    var newStock = item.Material.CurrentStock + acceptedQty;
 
                     if (newStock < 0)
                     {
@@ -569,7 +578,7 @@ namespace PurchaseManagement.Infrastructure.Services
 
                     item.Material.UpdatedDate = DateTime.Now;
 
-                    item.PurchaseOrderItem.ReceivedQty += passedQty;
+                    item.PurchaseOrderItem.ReceivedQty += acceptedQty;
                 }
 
                 // 8. Update GRN status
