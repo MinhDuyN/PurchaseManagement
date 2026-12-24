@@ -4,7 +4,7 @@ Tài liệu này giúp bạn chạy dự án và đi hết luồng **Quotation �
 
 Request body được lấy từ DTO và validator trong source; kết quả mong đợi được đối chiếu với logic của các Service. Các ID, mã chứng từ và ngày tháng trong ví dụ chỉ mang tính minh họa, hãy luôn dùng giá trị thật từ response của bước trước.
 
-**Mục lục:** [1. Chuẩn bị](#1-chuẩn-bị) · [2. Đăng nhập và dùng JWT](#2-đăng-nhập-swagger-và-dùng-jwt) · [3. Smoke test](#3-smoke-test) · [4. Kịch bản A: luồng đầy đủ](#4-kịch-bản-a-luồng-đầy-đủ) · [5. Kịch bản B: nhận hàng từng phần và QC lỗi](#5-kịch-bản-b-nhận-hàng-từng-phần-và-qc-không-đạt) · [6. Kiểm tra phân quyền](#6-kiểm-tra-phân-quyền) · [7. KPI nhà cung cấp](#7-tùy-chọn-kpi-nhà-cung-cấp) · [8. Xử lý sự cố](#8-xử-lý-sự-cố)
+**Mục lục:** [1. Chuẩn bị](#1-chuẩn-bị) · [2. Đăng nhập và dùng JWT](#2-đăng-nhập-swagger-và-dùng-jwt) · [3. Smoke test](#3-smoke-test) · [4. Kịch bản A: luồng đầy đủ](#4-kịch-bản-a-luồng-đầy-đủ) · [5. Kịch bản B: nhận hàng từng phần và QC lỗi](#5-kịch-bản-b-nhận-hàng-từng-phần-và-qc-không-đạt) · [6. Kiểm tra phân quyền](#6-kiểm-tra-phân-quyền) · [7. KPI nhà cung cấp](#7-tùy-chọn-kpi-nhà-cung-cấp) · [8. Xử lý sự cố](#8-xử-lý-sự-cố) · [9. Kiểm thử các sửa lỗi nghiệp vụ](#9-kiểm-thử-các-sửa-lỗi-nghiệp-vụ)
 
 ---
 
@@ -295,7 +295,7 @@ Thay `goodsReceiptItemId` bằng `{grnItemId}`.
 
 **Mong đợi:** `204 No Content`. Kiểm tra lại `GET /api/goods-receipts/{grnId}`: `status` là `QCPassed`, `items[0].qcResult` đã có dữ liệu.
 
-> Ví dụ này kiểm 100% lô hàng (`sampleQty` = `receivedQty`). Hệ thống cộng tồn kho theo `passedQty` của kết quả QC, nên với cách nhập này con số tăng đúng bằng số hàng nhận.
+> Ví dụ này kiểm 100% lô hàng (`sampleQty` = `receivedQty`) và không có hàng lỗi. Khi cập nhật tồn kho, hệ thống cộng `receivedQty - failedQty`.
 
 **Một số rule có thể thử với phiếu chưa QC:** `passedQty + failedQty` khác `sampleQty` → `400` `QC_SAMPLE_QTY_MISMATCH`; `failedQty` > 0 mà thiếu `failureReason` → `400` `QC_FAILURE_REASON_REQUIRED`; `result` ngoài `Pass`/`Fail`/`ConditionalPass` → `400` `QC_INVALID_RESULT`.
 
@@ -394,6 +394,7 @@ Thay `goodsReceiptItemId` bằng `items[0].id` thật của phiếu đợt 2 (l�
 | `viewer@erp.vn` | `GET /api/purchase-orders` | `200`: Viewer được đọc PO |
 | `buyer01@erp.vn` | `POST /api/quotations/{id}/convert-to-purchase-order` (báo giá đã `Approved`) | `403`, `errorCode` = `FORBIDDEN_CONVERT_QUOTATION` |
 | `buyer01@erp.vn` | `PUT /api/purchase-orders/{id}/cancel` | `403`: chỉ PurchaseManager/Admin được hủy PO |
+| `viewer@erp.vn` | `DELETE /api/suppliers/9/materials/9` | `403`: chỉ PurchaseManager/Admin được xóa vật tư nhà cung cấp |
 
 ---
 
@@ -420,3 +421,121 @@ Cũng có thể thử `GET /api/reports/low-stock` (vật tư dưới mức tồ
 | `401` ở mọi request | Chưa Authorize hoặc token hết hạn (30 phút) → đăng nhập lại |
 | `INVALID_GRN_RECEIPT_DATE` | Ngày nhận hàng phải nằm trong khoảng từ ngày đặt hàng của PO đến hôm nay (theo giờ UTC của server) |
 | `QUOTATION_EXPIRED` | Báo giá đã quá `validUntilDate`; tạo báo giá mới với ngày hiệu lực ở tương lai |
+
+---
+
+## 9. Kiểm thử các sửa lỗi nghiệp vụ
+
+### 9.1. Xóa vật tư nhà cung cấp cần quyền PurchaseManager
+
+Supplier `9` có liên kết với material `9` trong database seed, chưa được dùng trong PO/báo giá seed.
+
+1. Đăng nhập Swagger bằng `viewer@erp.vn`, gọi `DELETE /api/suppliers/9/materials/9`.
+2. Mong đợi `403` do policy `RequirePurchaseManager`.
+3. Đăng nhập bằng `purchase.mgr@erp.vn`, gọi lại cùng request.
+4. Mong đợi `204 No Content`.
+
+Nếu đã xóa liên kết khi chạy thử trước đó, tạo lại bằng `POST /api/suppliers/9/materials` với body `{ "materialId": 9, "unitPrice": 18000, "currency": "VND", "leadTimeDays": 5 }`, rồi lặp lại bước kiểm tra quyền. Nếu liên kết đang được dùng bởi báo giá hoặc PO, service sẽ trả `409` `SUPPLIER_MATERIAL_IN_USE`; hãy chọn một liên kết seed chưa được dùng.
+
+### 9.2. Không tạo PO cho supplier Blacklisted
+
+Đăng nhập bằng `buyer01@erp.vn`, gọi `POST /api/purchase-orders`:
+
+```json
+{
+  "supplierId": 10,
+  "orderDate": "YYYY-MM-DD",
+  "expectedDeliveryDate": "YYYY-MM-DD",
+  "currency": "VND",
+  "exchangeRate": 1,
+  "items": [
+    { "materialId": 1, "quantity": 10, "unitPrice": 45000 }
+  ]
+}
+```
+
+Điền `orderDate` là hôm nay và `expectedDeliveryDate` là ngày sau đó. Supplier `10` trong seed có trạng thái `Blacklisted`. Mong đợi `409`, `errorCode` = `SUPPLIER_BLACKLISTED`, không tạo PO.
+
+### 9.3. Cộng hàng nhận trừ lượng lỗi, không trừ theo mẫu đạt
+
+Tạo PO thử cho supplier `1`, quantity `100` của material `1`, đưa PO qua `Submitted` → `Approved` → `Ordered` như các bước 1–8 của Kịch bản A. Ghi lại `{poId}` và `{poItemId}`.
+
+1. Đăng nhập `warehouse01@erp.vn`, tạo GRN cho `{poId}` với `{poItemId}` và `receivedQty: 100`.
+2. Lấy `{grnId}` và `{grnItemId}` từ response/`GET /api/goods-receipts/{grnId}`.
+3. Gửi `PUT /api/goods-receipts/{grnId}/qc` với body:
+
+```json
+{
+  "acceptConditionalPass": true,
+  "items": [
+    {
+      "goodsReceiptItemId": 1,
+      "sampleQty": 10,
+      "passedQty": 8,
+      "failedQty": 2,
+      "failureReason": "Hai mẫu bị lỗi",
+      "result": "ConditionalPass"
+    }
+  ]
+}
+```
+
+Thay `goodsReceiptItemId` bằng `{grnItemId}`. Mong đợi QC trả `204` và GRN chuyển `QCPassed`.
+
+4. Gọi `PUT /api/goods-receipts/{grnId}/update-stock`.
+5. Kiểm tra `GET /api/purchase-orders/{poId}`: `items[0].receivedQty` tăng `98`. `GET /api/materials/1` cũng cho thấy `currentStock` tăng `98`. Số lượng mẫu đạt là `8`, nhưng lượng được nhập là `ReceivedQty - FailedQty` = `100 - 2`.
+
+### 9.4. PO có GRN đang xử lý không thể bị hủy
+
+Tạo PO thử, chuyển đến `Ordered`, rồi tạo GRN `Pending` cho PO đó. Đăng nhập `purchase.mgr@erp.vn`, gọi `PUT /api/purchase-orders/{poId}/cancel`:
+
+```json
+{ "cancelReason": "Kiểm tra chặn PO còn phiếu nhận" }
+```
+
+Mong đợi `409`, `errorCode` = `PO_HAS_ACTIVE_GOODS_RECEIPT`; trạng thái PO vẫn là `Ordered`. Với PO `Ordered`/`PartialReceived`, QC và cập nhật tồn kho vẫn chạy được theo luồng Kịch bản A/B. Một PO `Cancelled` kèm GRN `Pending`, `QCInProgress` hoặc `QCPassed` là trạng thái không thể tạo qua API sau bản sửa này; muốn kiểm tra hai guard từ chối QC/cập nhật kho trên dữ liệu lịch sử không nhất quán cần một fixture database riêng.
+
+### 9.5. Gửi đồng thời hai yêu cầu tạo GRN
+
+Rowversion được cấu hình cho `Materials`, `PurchaseOrders`, `PurchaseOrderItems` và `GoodsReceipts`. Tạo PO mới ở trạng thái `Ordered` với material `1`, quantity ít nhất `30`; ghi `{poId}` và `{poItemId}`. Đăng nhập Swagger bằng Warehouse và lấy JWT ở **Authorize**. Mở PowerShell ở máy chạy Docker, thay token và IDs trong script sau. Hai job phát request cùng lúc tới `POST /api/goods-receipts`:
+
+```powershell
+$apiUrl = "http://localhost:8080/api/goods-receipts"
+$token = "<access-token>"
+$poId = 123
+$poItemId = 456
+$receiptDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
+
+$bodies = @(
+    @{ purchaseOrderId = $poId; receiptDate = $receiptDate; items = @(@{ purchaseOrderItemId = $poItemId; receivedQty = 10 }) },
+    @{ purchaseOrderId = $poId; receiptDate = $receiptDate; items = @(@{ purchaseOrderItemId = $poItemId; receivedQty = 11 }) }
+) | ForEach-Object { $_ | ConvertTo-Json -Depth 5 -Compress }
+
+$jobs = foreach ($body in $bodies) {
+    Start-Job -ArgumentList $apiUrl, $token, $body -ScriptBlock {
+        param($url, $accessToken, $requestBody)
+        try {
+            $response = Invoke-WebRequest -Uri $url -Method Post `
+                -Headers @{ Authorization = "Bearer $accessToken" } `
+                -ContentType "application/json" -Body $requestBody
+            [pscustomobject]@{ StatusCode = [int]$response.StatusCode; Body = $response.Content }
+        }
+        catch {
+            $response = $_.Exception.Response
+            if ($null -eq $response) {
+                [pscustomobject]@{ StatusCode = 0; Body = $_.Exception.Message }
+            }
+            else {
+                $reader = [System.IO.StreamReader]::new($response.GetResponseStream())
+                [pscustomobject]@{ StatusCode = [int]$response.StatusCode; Body = $reader.ReadToEnd() }
+                $reader.Dispose()
+            }
+        }
+    }
+}
+
+$jobs | Wait-Job | Receive-Job
+$jobs | Remove-Job
+```
+
+Mong đợi một request trả `201` và request bị xung đột trả `409` với `errorCode` = `CONCURRENCY_CONFLICT`. Nếu cả hai trả `201`, hai lần chạy chưa đọc cùng rowversion; dùng PO thử mới và chạy lại. Nếu gặp lỗi khác `CONCURRENCY_CONFLICT`, ghi lại nguyên response vì có thể lệnh chưa chạm đúng xung đột rowversion.
