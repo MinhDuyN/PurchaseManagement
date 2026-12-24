@@ -57,6 +57,7 @@ namespace PurchaseManagement.API.Controllers
         }
 
         [HttpDelete("{id:int}/materials/{materialId:int}")]
+        [Authorize(Policy = "RequirePurchaseManager")]
         public async Task<IActionResult> DeleteMaterial(int id,int materialId)
         {
             await _supplierService.DeleteSupplierMaterialAsync(id,materialId);

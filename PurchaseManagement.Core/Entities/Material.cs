@@ -45,6 +45,8 @@ public partial class Material
 
     public DateTime? UpdatedDate { get; set; }
 
+    public byte[] RowVersion { get; set; }
+
     [ForeignKey("CategoryId")]
     [InverseProperty("Materials")]
     public virtual MaterialCategory Category { get; set; }

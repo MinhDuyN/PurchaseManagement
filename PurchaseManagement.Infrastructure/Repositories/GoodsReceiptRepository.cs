@@ -89,6 +89,7 @@ public class GoodsReceiptRepository: Repository<GoodsReceipt>,IGoodsReceiptRepos
     {
         return await _context.GoodsReceipts
             .AsSplitQuery()
+            .Include(gr => gr.PurchaseOrder)
             .Include(gr => gr.GoodsReceiptItems)
                 .ThenInclude(item => item.PurchaseOrderItem)
             .Include(gr => gr.GoodsReceiptItems)

@@ -62,6 +62,14 @@ namespace PurchaseManagement.Infrastructure.Services
                     "SUPPLIER_NOT_FOUND");
             }
 
+            // 1. Prevent creating a Purchase Order for a blacklisted supplier
+            if (supplier.Status == "Blacklisted")
+            {
+                throw new ConflictException(
+                    "Supplier is blacklisted.",
+                    "SUPPLIER_BLACKLISTED");
+            }
+
             foreach (var item in request.Items)
             {
                 var material = await _unitOfWork.Materials.GetByIdAsync(
@@ -521,7 +529,18 @@ namespace PurchaseManagement.Infrastructure.Services
                     "FORBIDDEN_CANCEL_PO");
             }
 
-            // 3. Validate cancellation reason
+            // 3. Block cancellation while an active Goods Receipt exists
+            if (po.GoodsReceipts.Any(goodsReceipt =>
+                goodsReceipt.Status == "Pending" ||
+                goodsReceipt.Status == "QCInProgress" ||
+                goodsReceipt.Status == "QCPassed"))
+            {
+                throw new ConflictException(
+                    "Purchase Order cannot be cancelled while a Goods Receipt is Pending, QCInProgress or QCPassed.",
+                    "PO_HAS_ACTIVE_GOODS_RECEIPT");
+            }
+
+            // 4. Validate cancellation reason
             var cancelReason = request.CancelReason?.Trim();
 
             if (string.IsNullOrWhiteSpace(cancelReason) ||
@@ -533,7 +552,7 @@ namespace PurchaseManagement.Infrastructure.Services
                     "INVALID_CANCEL_REASON");
             }
 
-            // 4. Validate current status
+            // 5. Validate current status
             var currentStatus = po.Status;
 
             var cancellableStatuses = new[]
@@ -551,7 +570,7 @@ namespace PurchaseManagement.Infrastructure.Services
                     "INVALID_CANCEL_STATUS");
             }
 
-            // 5. Get current user
+            // 6. Get current user
             if (!_currentUserService.UserId.HasValue)
             {
                 throw new UnauthorizedAccessException(
@@ -561,7 +580,7 @@ namespace PurchaseManagement.Infrastructure.Services
             var userId = _currentUserService.UserId.Value;
             var now = DateTime.Now;
 
-            // 6. Update Purchase Order
+            // 7. Update Purchase Order
             po.Status = "Cancelled";
             po.CancelReason = cancelReason;
             po.CancelledDate = now;
@@ -569,7 +588,7 @@ namespace PurchaseManagement.Infrastructure.Services
 
             await _unitOfWork.SaveChangesAsync();
 
-            // 7. Audit logging
+            // 8. Audit logging
             if (currentStatus == "Ordered")
             {
                 _logger.LogWarning(

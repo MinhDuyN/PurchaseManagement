@@ -35,6 +35,8 @@ public partial class PurchaseOrderItem
     [StringLength(500)]
     public string Notes { get; set; }
 
+    public byte[] RowVersion { get; set; }
+
     [InverseProperty("PurchaseOrderItem")]
     public virtual ICollection<GoodsReceiptItem> GoodsReceiptItems { get; set; } = new List<GoodsReceiptItem>();
 

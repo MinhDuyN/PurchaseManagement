@@ -59,6 +59,7 @@ public partial class PurchaseManagementDBContext : DbContext
             entity.HasKey(e => e.Id).HasName("PK__GoodsRec__3214EC0700200768");
 
             entity.Property(e => e.CreatedDate).HasDefaultValueSql("(getutcdate())");
+            entity.Property(e => e.RowVersion).IsRowVersion();
             entity.Property(e => e.Status).HasDefaultValue("Pending");
 
             entity.HasOne(d => d.PurchaseOrder).WithMany(p => p.GoodsReceipts)
@@ -129,6 +130,7 @@ public partial class PurchaseManagementDBContext : DbContext
 
             entity.Property(e => e.CreatedDate).HasDefaultValueSql("(getutcdate())");
             entity.Property(e => e.IsActive).HasDefaultValue(true);
+            entity.Property(e => e.RowVersion).IsRowVersion();
 
             entity.HasOne(d => d.Category).WithMany(p => p.Materials)
                 .OnDelete(DeleteBehavior.ClientSetNull)
@@ -166,6 +168,7 @@ public partial class PurchaseManagementDBContext : DbContext
             entity.Property(e => e.CreatedDate).HasDefaultValueSql("(getutcdate())");
             entity.Property(e => e.Currency).HasDefaultValue("VND");
             entity.Property(e => e.ExchangeRate).HasDefaultValue(1m);
+            entity.Property(e => e.RowVersion).IsRowVersion();
             entity.Property(e => e.Status).HasDefaultValue("Draft");
 
             entity.HasOne(d => d.ApprovedByUser).WithMany(p => p.PurchaseOrderApprovedByUsers).HasConstraintName("FK_PO_ApprovedBy");
@@ -186,6 +189,7 @@ public partial class PurchaseManagementDBContext : DbContext
             entity.HasKey(e => e.Id).HasName("PK__Purchase__3214EC0776969D2E");
 
             entity.Property(e => e.TotalPrice).HasComputedColumnSql("(CONVERT([decimal](18,2),[Quantity]*[UnitPrice],0))", false);
+            entity.Property(e => e.RowVersion).IsRowVersion();
 
             entity.HasOne(d => d.Material).WithMany(p => p.PurchaseOrderItems)
                 .OnDelete(DeleteBehavior.ClientSetNull)
