@@ -133,6 +133,7 @@ public class PurchaseOrderRepository
         return await _context.PurchaseOrders
             .AsSplitQuery()
             .Include(po => po.PurchaseOrderItems)
+            .Include(po => po.GoodsReceipts)
             .FirstOrDefaultAsync(po => po.Id == id);
     }
 }

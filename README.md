@@ -76,10 +76,11 @@ stateDiagram-v2
 
 - **Báo giá:** hạn hiệu lực phải sau hôm nay, quá hạn tự chuyển `Expired`; không tạo cho nhà cung cấp ngừng hoạt động hoặc `Blacklisted`.
 - **Convert báo giá → PO:** chỉ báo giá `Approved`, do PurchaseManager/Admin thực hiện. Mọi dòng phải có đơn giá, số ngày giao > 0, cùng loại tiền (hiện chỉ VND). Ngày giao dự kiến = ngày đặt + số ngày giao lớn nhất; việc tạo PO và đổi báo giá sang `Converted` nằm trong một transaction.
-- **Purchase Order:** hủy hoặc trả về Draft bắt buộc nhập lý do 10–500 ký tự; hủy được khi PO ở `Draft`, `Submitted`, `Approved`, `Ordered`. Hỗ trợ ngoại tệ (lưu tỷ giá và `TotalAmountVnd`).
+- **Purchase Order:** không tạo PO cho nhà cung cấp `Blacklisted`; hủy hoặc trả về Draft bắt buộc nhập lý do 10–500 ký tự; không hủy khi còn GRN `Pending`, `QCInProgress` hoặc `QCPassed`. Hỗ trợ ngoại tệ (lưu tỷ giá và `TotalAmountVnd`).
 - **Nhận hàng (GRN):** chỉ cho PO `Ordered`/`PartialReceived`; ngày nhận không ở tương lai và không trước ngày đặt; **không nhận vượt số lượng còn lại** (đã tính cả các phiếu đang chờ QC hoặc chờ cập nhật kho); `IsOnTime` tự tính.
 - **QC:** nhập đủ mọi dòng của phiếu; `PassedQty + FailedQty = SampleQty`; có hàng lỗi phải ghi lý do; `ConditionalPass` cần Warehouse quyết định chấp nhận hay không. Có dòng `Fail` thì phiếu thành `QCFailed`.
-- **Tồn kho:** `CurrentStock` không sửa được qua API vật tư; chỉ tăng ở bước cập nhật tồn kho của phiếu `QCPassed`, trong một transaction, đồng thời cập nhật số lượng đã nhận và trạng thái PO.
+- **Tồn kho:** `CurrentStock` không sửa được qua API vật tư; với GRN `QCPassed`, tồn kho và `ReceivedQty` của PO item tăng theo `ReceivedQty - FailedQty`, trong một transaction. Chỉ PO `Ordered` hoặc `PartialReceived` mới được QC/cập nhật tồn kho.
+- **Đồng thời:** Materials, PurchaseOrders, PurchaseOrderItems và GoodsReceipts dùng `ROWVERSION`; xung đột cập nhật trả HTTP 409 (`CONCURRENCY_CONFLICT`).
 - **Xóa mềm** nhà cung cấp/vật tư bị chặn khi còn PO đang hoạt động.
 - **KPI nhà cung cấp:** `Score = OnTimeRate × 0.40 + QCPassRate × 0.35 + QuantityAccuracy × 0.25`; dưới 60 cảnh báo vàng, dưới 40 cảnh báo đỏ kèm gợi ý blacklist.
 
@@ -104,7 +105,7 @@ PurchaseManagement.Infrastructure   DbContext (EF Core), Repositories, UnitOfWor
 PurchaseManagement.Shared           DTOs, ApiResponse, Exceptions, JwtSettings
 ```
 
-Luồng xử lý: `Controller → Service → Repository / UnitOfWork → EF Core → SQL Server`; thao tác ghi nhiều bảng chạy trong transaction.
+Luồng xử lý: `Controller → Service → Repository / UnitOfWork → EF Core → SQL Server`; thao tác ghi nhiều bảng chạy trong transaction. Schema và seed dùng `ROWVERSION` để EF Core phát hiện cập nhật đồng thời; không dùng EF Migrations.
 
 - **Xử lý lỗi tập trung:** `GlobalExceptionMiddleware` chuyển exception nghiệp vụ thành HTTP status (400, 401, 403, 404, 409) kèm `errorCode` ổn định; validation bằng FluentValidation.
 - **Logging:** Serilog, mỗi request có `X-Correlation-ID` và `UserId`; thay đổi trạng thái PO được ghi log.
